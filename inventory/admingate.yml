@@ -61,6 +61,17 @@ services:
 
   admingate-core-server:
     image: docker-repository.procube.jp/admingate-core-server:latest
+    # ロゴ・ファビコンを変更する際は以下のコメントアウトを外す。
+    # その後、roles/add-admingate-logo/files/ に logo.svg と favicon.ico を配置する。
+    # hive build-volumes -l admingate_branding
+    # hive deploy-services -l admingate-core-server -D
+    # hive deploy-services -l admingate-core-server
+    # hive initialize-services -l admingate-core-server
+    # を実行することで反映可能。
+    # 画像の更新時は initialize-services を再実行する。
+    # initialize_roles:
+    #   - python-aptk
+    #   - add-admingate-logo
     environment:
       PORT: "8080"
       ADMIN_PORT: "8081"
@@ -79,6 +90,9 @@ services:
       FILE_HISTORY_WEBHOOK_SECRET: "{{ db_password }}"
       ADMINGATE_AUTH_HEADER: "HTTP_REMOTEUSER"
       ADMINGATE_TIMEZONE: "Asia/Tokyo"
+      # ADMINGATE_TITLE: "Example Admin"
+      # ADMINGATE_LOGO: "/var/lib/admingate/branding/logo.svg"
+      # ADMINGATE_FAVICON: "/var/lib/admingate/branding/favicon.ico"
       GUACD_HOST: "guacd"
       GUACD_PORT: "4822"
       SELENIUM_GRID_URL: "http://selenium-hub:4444/wd/hub"
@@ -87,6 +101,13 @@ services:
       SOCKET_WARP_LISTENER_API_URL: "http://socket-warp-listener:8080"
       SOCKET_WARP_CONNECT_HOST: "socket-warp-listener"
       SOCKET_WARP_PORT_RANGE: "12000-12100"
+    # volumes:
+    #   - source: admingate_branding
+    #     target: /var/lib/admingate/branding
+    #     type: volume
+    #     drbd:
+    #       size: 500M
+    #       fstype: xfs
     labels:
       published_name: admingate-core
       webgate:

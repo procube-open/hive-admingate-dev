@@ -1,0 +1,23 @@
+---
+# 非 root の Web コンテナには Docker を介して画像を配置する。
+- name: Copy logo and favicon
+  ansible.builtin.command:
+    argv: >-
+      {{ ['docker'] + (hostvars[inventory_hostname].ansible_docker_extra_args | split)
+         + ['cp', role_path ~ '/files/' ~ item,
+            hostvars[inventory_hostname].ansible_host ~ ':/app/refine/packages/web/public/branding/' ~ item] }}
+  delegate_to: localhost
+  changed_when: true
+  loop:
+    - logo.svg
+    - favicon.ico
+
+- name: Set image permissions
+  ansible.builtin.command:
+    argv: >-
+      {{ ['docker'] + (hostvars[inventory_hostname].ansible_docker_extra_args | split)
+         + ['exec', '--user', '0', hostvars[inventory_hostname].ansible_host,
+            'chmod', '0644', '/app/refine/packages/web/public/branding/logo.svg',
+            '/app/refine/packages/web/public/branding/favicon.ico'] }}
+  delegate_to: localhost
+  changed_when: true
