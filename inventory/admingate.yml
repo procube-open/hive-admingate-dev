@@ -3,7 +3,7 @@ plugin: hive_services
 services:
   # Guacamole: RDP/VNC/SSH gateway protocol proxy daemon
   guacd:
-    image: docker-repository.procube.jp/admingate-guacd:latest
+    image: docker-repository.procube.jp/admingate-guacd:1.6.0-procube.4
     mode: global
     labels:
       HIVE_MARK: guacamole
@@ -60,7 +60,7 @@ services:
     image: clamav/clamav:1.5.4-debian13-slim
 
   admingate-core-server:
-    image: docker-repository.procube.jp/admingate-core-server:latest
+    image: docker-repository.procube.jp/admingate-core-server:0.0.23
     # ロゴ・ファビコンを変更する際は以下のコメントアウトを外す。
     # その後、roles/add-admingate-logo/files/ に logo.svg と favicon.ico を配置する。
     # hive build-volumes -l admingate_branding
@@ -122,7 +122,7 @@ services:
           useWebSocket: true
   
   admingate-ftp-server:
-    image: docker-repository.procube.jp/admingate-ftp-server:latest
+    image: docker-repository.procube.jp/admingate-ftp-server:0.0.7
     environment:
       ADMINGATE_DATABASE_URL: postgresql://admingate_user:{{ db_password }}@postgres:5432/admingate_app
       ADMINGATE_SEAWEEDFS_FILER_URL: http://seaweedfs-filer:8888
@@ -136,7 +136,7 @@ services:
         - "node.hostname == {{ ( groups['hives'] | intersect(groups[hive_stage]) | select('match', '.*hive0.*') | first ) | split('.') | first }}"
 
   admingate-sftp-server:
-    image: docker-repository.procube.jp/admingate-sftp-server:latest
+    image: docker-repository.procube.jp/admingate-sftp-server:0.0.7
     environment:
       ADMINGATE_DATABASE_URL: postgresql://admingate_user:{{ db_password }}@postgres:5432/admingate_app
       ADMINGATE_SEAWEEDFS_FILER_URL: http://seaweedfs-filer:8888
@@ -147,7 +147,7 @@ services:
         - "node.hostname == {{ ( groups['hives'] | intersect(groups[hive_stage]) | select('match', '.*hive0.*') | first ) | split('.') | first }}"
 
   admingate-tftp-server:
-    image: docker-repository.procube.jp/admingate-tftp-server:latest
+    image: docker-repository.procube.jp/admingate-tftp-server:0.0.7
     environment:
       ADMINGATE_DATABASE_URL: postgresql://admingate_user:{{ db_password }}@postgres:5432/admingate_app
       ADMINGATE_SEAWEEDFS_FILER_URL: http://seaweedfs-filer:8888
@@ -158,7 +158,7 @@ services:
         - "node.hostname == {{ ( groups['hives'] | intersect(groups[hive_stage]) | select('match', '.*hive0.*') | first ) | split('.') | first }}"
 
   admingate-docs-server:
-    image: docker-repository.procube.jp/admingate-docs-server:latest
+    image: docker-repository.procube.jp/admingate-docs-server:0.0.18
     environment:
       ADMINGATE_DOCS_MANUALS: "user,operator,builder,developer"
       ADMINGATE_DOCS_INDEXING: "private"

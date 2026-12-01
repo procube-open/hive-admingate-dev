@@ -2,7 +2,7 @@
 plugin: hive_services
 services:
   idp:
-    image: ghcr.io/procube-open/nsag-keycloak-cr
+    image: ghcr.io/procube-open/nsag-keycloak-cr:0.0.3
     # image: procube/keycloak-passwordless:0.0.21-rc.6
     command: ["start", "--import-realm"]
     ports:
@@ -40,7 +40,7 @@ services:
     #   constraints:
     #     - "node.labels.guacamole != true"
   keycloak_db:
-    image: mysql:latest
+    image: mysql:26.10.0.1
     environment:
       MYSQL_ROOT_PASSWORD: "{{ db_password }}"
       MYSQL_DATABASE: keycloak_db
@@ -67,7 +67,7 @@ services:
         cleanup_days_before: 10
 
   oidc:
-    image: procube/nginx-oidc
+    image: procube/nginx-oidc:1.4.0
     initialize_roles:
       - python-aptk
       - oidc-init
