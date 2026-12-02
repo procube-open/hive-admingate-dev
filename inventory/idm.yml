@@ -52,7 +52,7 @@ services:
 
   # BindBroker Service
   idm3-bindbroker:
-    image: docker-repository.procube.jp/idm-bindbroker:0.0.21
+    image: docker-repository.procube.jp/idm-bindbroker:1
     environment:
       NODE_ENV: development
       IDM_DB_MONGO_HOST: idm3-mongodb
@@ -61,7 +61,7 @@ services:
 
   # Tomcat Service
   idm3-tomcat:
-    image: docker-repository.procube.jp/idm-tomcat:0.0.12
+    image: docker-repository.procube.jp/idm-tomcat:1
     # ports:
     # - "8080:8080"
     environment:
@@ -71,7 +71,7 @@ services:
 
   # Gateway Service (Apache HTTP Server)
   idm3-gateway:
-    image: docker-repository.procube.jp/idm-gateway:0.0.14
+    image: docker-repository.procube.jp/idm-gateway:1
     ports:
     - "10443:9443"
     initialize_roles:
@@ -98,7 +98,7 @@ services:
 
   # Web Frontend Service
   idm3-web:
-    image: docker-repository.procube.jp/idm-web:0.0.36
+    image: docker-repository.procube.jp/idm-web:1
     # ロゴ・ファビコンを変更する際は以下のコメントアウトを外す。
     # その後、roles/add-idm-logo/files/ に logo.svg と favicon.ico を配置する。
     # hive build-volumes -l idm3_branding
