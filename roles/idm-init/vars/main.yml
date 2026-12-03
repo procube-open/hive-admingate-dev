@@ -1596,7 +1596,7 @@ phases_data:
                 commandlet:
                 -   derivation: '"pending"'
                     targetProperty: status
-                -   derivation: Date()
+                -   derivation: Date().toISOString()
                     targetProperty: applicationDatetime
                 -   derivation: user()
                     targetProperty: applicationUser
@@ -1609,6 +1609,7 @@ phases_data:
                 onDetailView: true
                 onEditView: false
                 onListView: false
+                showConfirmModal: false
             -   autoCommit: false
                 backToDetail: false
                 commandlet:
@@ -1621,15 +1622,17 @@ phases_data:
                 onDetailView: true
                 onEditView: false
                 onListView: false
-            -   autoCommit: false
-                backToDetail: false
+                showConfirmModal: false
+            -   autoCommit: true
+                backToDetail: true
                 commandlet:
                 -   derivation: '"approved"'
                     targetProperty: status
                 -   derivation: user()
                     targetProperty: applicationUser
-                -   derivation: Date()
+                -   derivation: Date().toISOString()
                     targetProperty: applicationDatetime
+                confirmComment: この作業を承認無しで作業を開始して良いですか？
                 displayCondition: this().status=="editing"
                 displayName: 承認無しで作業を開始する
                 goToEdit: false
@@ -1638,6 +1641,7 @@ phases_data:
                 onDetailView: true
                 onEditView: false
                 onListView: false
+                showConfirmModal: true
             interfaceName: ApplicationWorkIF
             isSingleton: false
             name: applicationWork_g
@@ -2924,7 +2928,7 @@ phases_data:
                 commandlet:
                 -   derivation: user()
                     targetProperty: approvedUser
-                -   derivation: Date()
+                -   derivation: Date().toISOString()
                     targetProperty: approvedDatetime
                 -   derivation: '"approved"'
                     targetProperty: status
@@ -3568,7 +3572,9 @@ phases_data:
             filter: '{"status":{"$in":["editing","pending","sendBack"]}}'
             filterDerivation: "user() == \"IDM_ADMIN\"\r\n? {status:{\"$in\":[\"editing\",\"pending\",\"sendBack\"]}}\r\n:
                 {\r\nstatus:{\"$in\":[\"editing\",\"pending\",\"sendBack\"]},\r\n\"$or\":
-                [\r\n{applicationUser: user()}\r\n]\r\n}"
+                [\r\n  {\"workUsers\": {\"$in\": [user()]}},\r\n  {\"workUserGroups\":
+                {\"$in\": flatten(select(getResource(\"/IDManager/userInfoWithTeam\",
+                {\"uid\": user()}),\"team\"))}}\r\n]\r\n}"
             initializer:
             -   derivation: 'getUnusedId("ApplicationWorkIF", "", {type: "random",
                     alphabets: "346789ABCDEFGHJKLMNPQRTUVWXY",numberOfDigits: 5},
@@ -3576,10 +3582,6 @@ phases_data:
                 onDeleteOnly: false
                 onUpdate: false
                 targetProperty: id
-            -   derivation: user()
-                onDeleteOnly: false
-                onUpdate: false
-                targetProperty: applicationUser
             name: ApplicationWorkIF
             properties:
             - id
@@ -3597,7 +3599,6 @@ phases_data:
             - iamPolicies
             - approvedComment
             readOnlyProperties:
-            - applicationUser
             - id
             useAESDecryptedResponse: false
             useCustomBackendDatabase: false
@@ -3610,11 +3611,13 @@ phases_data:
             name: SystemApprovalWorkIF
             useAESDecryptedResponse: false
             useCustomBackendDatabase: false
-        -   accessLevel: full
+        -   ACEs:
+            -   allow: true
+            accessLevel: full
             className: connectionGroup
             database: Sandbox
             deleteAsUpdate: false
-            displayName: システム用接続先グループIF
+            displayName: SYSTEM用接続先グループIF
             name: SystemConnectionGroupIF
             useAESDecryptedResponse: false
             useCustomBackendDatabase: false
