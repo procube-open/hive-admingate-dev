@@ -9,6 +9,11 @@
     ansible_become: yes
     ansible_become_method: enable
 
+- name: Check user lookup reachability.
+  ansible.builtin.assert:
+    that:
+      - not (result_check_user.unreachable | default(false))
+
 - name: create user
   ios_user:
     name: "{{ login_id }}"
@@ -40,13 +45,12 @@
     # ansible_become_password
   when: result_check_user.stdout[0] | length > 10
 
-- name: Check socket-warp user update reachability.
+- name: Check user update reachability.
   ansible.builtin.assert:
     that:
       - not (socket_warp_ios_create.unreachable | default(false))
       - not (socket_warp_ios_update.unreachable | default(false))
-      - not (socket_warp_ios_create.skipped | default(false) and socket_warp_ios_update.skipped | default(false))
-  when: socket_warp_client_ids | length > 0
+      - socket_warp_client_ids | length == 0 or not (socket_warp_ios_create.skipped | default(false) and socket_warp_ios_update.skipped | default(false))
 
 - name: remote login linux shell admin-exec
   expect:
@@ -68,8 +72,7 @@
     ansible_become: yes
     ansible_become_method: enable
 
-- name: Check socket-warp configuration save reachability.
+- name: Check configuration save reachability.
   ansible.builtin.assert:
     that:
       - not (socket_warp_ios_save.unreachable | default(false))
-  when: socket_warp_client_ids | length > 0

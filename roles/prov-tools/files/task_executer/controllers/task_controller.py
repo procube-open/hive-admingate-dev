@@ -148,6 +148,12 @@ class AnsibleExecuter:
       assert operation._class == self.support_class, f'class of operation {operation._class} does not match support class {self.support_class}'
       data = json.loads(operation.value if operation.op_code != 'delete' else operation.before_value)
       data['prov_operation'] = operation.op_code
+      if self.support_class == 'connection':
+        data['prov_change_password'] = (
+          operation.op_code == 'modify'
+          and bool(data.get('changePasswordDate'))
+          and any(patch.property_name == 'changePasswordDate' for patch in (operation.patch or []))
+        )
       self.prov_data.append(data)
 
   def run_playbook(self, playbook):

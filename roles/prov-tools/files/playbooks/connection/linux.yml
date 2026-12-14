@@ -18,12 +18,11 @@
     ansible_become: true
     ansible_become_password: "{{ ansible_password }}"
 
-- name: Check socket-warp SSH reachability.
+- name: Check SSH reachability.
   ansible.builtin.assert:
     that:
       - not (linux_user_result.unreachable | default(false))
-    fail_msg: "Socket-warp SSH connection was unreachable."
-  when: socket_warp_client_ids | length > 0
+    fail_msg: "SSH connection was unreachable."
 
 - name: ssh login.
   expect:

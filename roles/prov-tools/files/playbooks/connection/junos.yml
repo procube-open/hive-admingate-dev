@@ -7,6 +7,11 @@
     ansible_network_os: junos
   register: result_check_user
 
+- name: Check user lookup reachability.
+  ansible.builtin.assert:
+    that:
+      - not (result_check_user.unreachable | default(false))
+
 - name: create user
   junos_user:
     name: "{{ login_id }}"
@@ -30,13 +35,12 @@
     ansible_network_os: junos
   when: result_check_user.stdout[0] | length > 2
 
-- name: Check socket-warp user update reachability.
+- name: Check user update reachability.
   ansible.builtin.assert:
     that:
       - not (socket_warp_junos_create.unreachable | default(false))
       - not (socket_warp_junos_update.unreachable | default(false))
-      - not (socket_warp_junos_create.skipped | default(false) and socket_warp_junos_update.skipped | default(false))
-  when: socket_warp_client_ids | length > 0
+      - socket_warp_client_ids | length == 0 or not (socket_warp_junos_create.skipped | default(false) and socket_warp_junos_update.skipped | default(false))
 
 - name: remote login linux shell admin-exec
   expect:

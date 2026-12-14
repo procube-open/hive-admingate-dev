@@ -7,6 +7,11 @@
     ansible_network_os: eos
   register: result_check_user
 
+- name: Check user lookup reachability.
+  ansible.builtin.assert:
+    that:
+      - not (result_check_user.unreachable | default(false))
+
 - name: create user
   eos_user:
     name: "{{ login_id }}"
@@ -32,13 +37,12 @@
     ansible_network_os: eos
   when: result_check_user.stdout[0] | length > 10
 
-- name: Check socket-warp user update reachability.
+- name: Check user update reachability.
   ansible.builtin.assert:
     that:
       - not (socket_warp_eos_create.unreachable | default(false))
       - not (socket_warp_eos_update.unreachable | default(false))
-      - not (socket_warp_eos_create.skipped | default(false) and socket_warp_eos_update.skipped | default(false))
-  when: socket_warp_client_ids | length > 0
+      - socket_warp_client_ids | length == 0 or not (socket_warp_eos_create.skipped | default(false) and socket_warp_eos_update.skipped | default(false))
 
 - name: remote login linux shell admin-exec
   expect:
@@ -58,8 +62,7 @@
     ansible_connection: network_cli
     ansible_network_os: eos
 
-- name: Check socket-warp configuration save reachability.
+- name: Check configuration save reachability.
   ansible.builtin.assert:
     that:
       - not (socket_warp_eos_save.unreachable | default(false))
-  when: socket_warp_client_ids | length > 0

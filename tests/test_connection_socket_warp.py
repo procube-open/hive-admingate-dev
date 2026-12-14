@@ -20,7 +20,7 @@ PLAYBOOKS = ROOT / "roles/prov-tools/files/playbooks"
 @pytest.fixture
 def listener():
     state = {"events": [], "routes": [], "offline": [], "open_response": None,
-             "close_status": 200}
+             "close_status": 200, "targets": []}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -59,14 +59,17 @@ def listener():
                     state["routes"] = []
                     self.respond(200, "Task canceled")
             elif self.path == "/admin/targets" and self.command == "GET":
-                self.respond(200, [])
+                self.respond(200, state["targets"])
             elif self.path == "/admin/targets" and self.command == "POST":
                 self.respond(201, {})
+            elif self.path.startswith("/admin/targets/") and self.command in ("PUT", "DELETE"):
+                self.respond(200, {})
             else:
                 self.respond(404, {})
 
         do_GET = handle_request
         do_POST = handle_request
+        do_PUT = handle_request
         do_DELETE = handle_request
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -80,12 +83,29 @@ def listener():
 
 
 def run_playbook(tmp_path, listener, *, zones=None, windows_result="ok", count=1,
-                 os_type="windows", port=3389):
+                 os_type="windows", port=3389, prov_data=None, unreachable_stage=""):
     shutil.copytree(PLAYBOOKS / "connection", tmp_path / "connection", dirs_exist_ok=True)
+    if unreachable_stage and os_type != "windows":
+        os_playbook_path = tmp_path / "connection" / f"{os_type}.yml"
+        os_playbook = yaml.safe_load(os_playbook_path.read_text())
+        for task in os_playbook:
+            if "ansible_connection" in task.get("vars", {}):
+                task["vars"]["ansible_connection"] = "local"
+            if "ansible_become" in task.get("vars", {}):
+                task["vars"]["ansible_become"] = False
+                task["vars"].pop("ansible_become_method", None)
+            for args in task.values():
+                if isinstance(args, dict):
+                    for key in ("password", "encrypted_password"):
+                        if "password_hash" in str(args.get(key, "")):
+                            args[key] = "test-hash"
+        os_playbook_path.write_text(yaml.safe_dump(os_playbook, allow_unicode=True))
     playbook = yaml.safe_load((PLAYBOOKS / "connection.yml").read_text())
     playbook[0]["vars"]["core_server_admin_base_url"] = listener["url"]
     playbook[0]["vars"]["ansible_python_interpreter"] = sys.executable
     playbook[0]["vars"]["socket_warp_guard_script"] = str(tmp_path / "guard.py")
+    if unreachable_stage:
+        playbook[0]["tasks"][-1]["no_log"] = False
     (tmp_path / "guard.py").write_text(
         """\
 import os
@@ -129,13 +149,45 @@ class ActionModule(ActionBase):
         return {"changed": True}
 """
     )
-    targets = {}
-    for index in range(count):
-        targets[f"target{index}"] = {
+    network_action = """\
+import os
+from ansible.plugins.action import ActionBase
+
+class ActionModule(ActionBase):
+    def run(self, tmp=None, task_vars=None):
+        name = self._task.get_name()
+        stage = {"check user": "lookup", "check for user": "lookup",
+                 "create user": "create", "update user": "update",
+                 "update password": "update", "config save": "save",
+                 "Add Users.": "user"}.get(name)
+        if stage:
+            with open(os.environ["UNREACHABLE_LOG"], "a") as out:
+                out.write(stage + "\\n")
+        if stage and stage == os.environ["UNREACHABLE_STAGE"]:
+            return {"unreachable": True, "msg": "unreachable"}
+        if stage == "lookup":
+            update = os.environ["UNREACHABLE_STAGE"] == "update"
+            return {"stdout": ["existing username" if update else ""],
+                    "stdout_lines": ["existing user"] * 8 if update else [["x"]]}
+        return {"changed": True}
+"""
+    for action in ("ios_command", "ios_user", "iosxr_command", "iosxr_user",
+                   "eos_command", "eos_user", "junos_command", "junos_user",
+                   "raw", "user", "expect"):
+        (plugin_dir / f"{action}.py").write_text(network_action)
+    sshpass = tmp_path / "sshpass"
+    sshpass.write_text('#!/bin/sh\nif [ "$UNREACHABLE_STAGE" = ssh ]; then '
+                       'echo ssh >> "$UNREACHABLE_LOG"; exit 255; fi\nexit 0\n')
+    sshpass.chmod(0o755)
+    if prov_data is None:
+        prov_data = [{
             "id": f"target{index}", "hostname": f"windows{index}.example",
-            "connectionSpecification": "spec", "prov_operation": "add",
-            "swcZone": zones or [],
-        }
+            "connectionSpecification": "spec", "prov_operation": "modify",
+            "prov_change_password": True, "swcZone": zones or [],
+        } for index in range(count)]
+    targets = {target["id"]: target for target in prov_data}
+    listener["targets"] = [{"id": target["id"], "name": target["id"]}
+                           for target in prov_data if target["prov_operation"] != "add"]
     inventory = {
         "all": {
             "hosts": {"spec": {
@@ -159,6 +211,9 @@ class ActionModule(ActionBase):
         "WIN_USER_LOG": str(log_path),
         "WIN_USER_RESULT": windows_result,
         "GUARD_FILE": str(tmp_path / "guard"),
+        "UNREACHABLE_STAGE": unreachable_stage,
+        "UNREACHABLE_LOG": str(tmp_path / "unreachable.log"),
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
     result = subprocess.run(
         [str(Path(sys.executable).parent / "ansible-playbook"), "-i", str(inventory_path),
@@ -173,19 +228,84 @@ def events(listener, path):
     return [body for _, event_path, body in listener["events"] if event_path == path]
 
 
+def test_only_password_date_updates_connect_to_targets(tmp_path, listener, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "roles/prov-tools/files"))
+    if "connexion" not in sys.modules and importlib.util.find_spec("connexion") is None:
+        monkeypatch.setitem(sys.modules, "connexion", types.ModuleType("connexion"))
+    controller_path = ROOT / "roles/prov-tools/files/task_executer/controllers/task_controller.py"
+    spec = importlib.util.spec_from_file_location("connection_test_controller", controller_path)
+    controller = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(controller)
+    from task_executer.models.task_operation import TaskOperation
+
+    timestamp = "2026-12-14T01:00:00.000Z"
+    date_patch = {"propertyName": "changePasswordDate", "diff": json.dumps([timestamp])}
+    cases = [
+        ("add", [date_patch], timestamp),
+        ("modify", [{"propertyName": "remark", "diff": '["new"]'}], timestamp),
+        ("modify", [date_patch], timestamp),
+        ("modify", [{"propertyName": "changePasswordDate",
+                      "diff": json.dumps(["2026-01-01T00:00:00.000Z", timestamp])}], timestamp),
+        ("modify", [{"propertyName": "changePasswordDate",
+                      "diff": json.dumps([timestamp, 0, 0])}], None),
+        ("modify", None, timestamp),
+        ("delete", [date_patch], timestamp),
+    ]
+    operations = []
+    for index, (op_code, patches, date) in enumerate(cases):
+        data = {
+            "id": f"target{index}", "hostname": f"windows{index}.example",
+            "connectionSpecification": "spec", "swcZone": ["online"],
+            "changePasswordDate": date, "prov_change_password": True,
+        }
+        operation = {
+            "class": "connection", "opCode": op_code,
+            "value": json.dumps(data), "beforeValue": json.dumps(data),
+        }
+        if patches is not None:
+            operation["patch"] = patches
+        operations.append(TaskOperation.from_dict(operation))
+
+    executer = controller.AnsibleExecuter(None)
+    executer.support_class = "connection"
+    executer.parse(operations)
+    assert [item["prov_change_password"] for item in executer.prov_data] == [
+        False, False, True, True, False, False, False,
+    ]
+
+    result, calls = run_playbook(tmp_path, listener, prov_data=executer.prov_data)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == [{"ansible_host": "listener.example", "ansible_port": "12101"}] * 2
+    assert [(entry["uid"], entry["connect_address"]) for entry in events(listener, "/open")] == [
+        ("online", "windows2.example"), ("online", "windows3.example"),
+    ]
+    assert events(listener, "/close") == [{"port": 12101}] * 2
+    assert [(method, path) for method, path, _ in listener["events"]
+            if path.startswith("/admin/targets") and method != "GET"] == [
+        ("POST", "/admin/targets"),
+        ("PUT", "/admin/targets/target1"),
+        ("PUT", "/admin/targets/target2"),
+        ("PUT", "/admin/targets/target3"),
+        ("PUT", "/admin/targets/target4"),
+        ("PUT", "/admin/targets/target5"),
+        ("DELETE", "/admin/targets/target6"),
+    ]
+    assert events(listener, "/admin/targets")[1]["params"]["socket_warp_client_ids"] == ["online"]
+
+
 def test_direct_windows_connection_is_unchanged(tmp_path, listener):
     result, calls = run_playbook(tmp_path, listener)
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls == [{"ansible_host": "windows0.example", "ansible_port": "5985"}]
     assert not events(listener, "/open")
-    assert events(listener, "/admin/targets")[-1]["hostname"] == "windows0.example"
+    assert events(listener, "/admin/targets/target0")[-1]["hostname"] == "windows0.example"
 
 
-def test_direct_connection_with_missing_port_retains_existing_failure_handling(tmp_path, listener):
+def test_direct_connection_with_missing_port_fails(tmp_path, listener):
     result, _ = run_playbook(tmp_path, listener, os_type="linux", port=None)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode != 0, result.stdout + result.stderr
     assert not events(listener, "/open")
-    assert events(listener, "/admin/targets")[-1]["hostname"] == "windows0.example"
+    assert not events(listener, "/admin/targets/target0")
 
 
 def test_socket_warp_requires_valid_target_port(tmp_path, listener):
@@ -209,9 +329,12 @@ def test_windows_connections_use_and_close_reserved_route_sequentially(tmp_path,
     ]
     assert events(listener, "/close") == [{"port": 12101}, {"port": 12101}]
     operations = [path for method, path, _ in listener["events"] if method != "GET"]
-    assert operations == ["/open", "/open", "/close", "/admin/targets"] * 2
+    assert operations == [
+        "/open", "/open", "/close", "/admin/targets/target0",
+        "/open", "/open", "/close", "/admin/targets/target1",
+    ]
     created = [body for method, path, body in listener["events"]
-               if method == "POST" and path == "/admin/targets"]
+               if method == "PUT" and path.startswith("/admin/targets/")]
     assert [(item["hostname"], item["port"]) for item in created] == [
         ("windows0.example", 3389), ("windows1.example", 3389)]
     assert created[0]["params"]["socket_warp_client_ids"] == ["offline", "online"]
@@ -224,7 +347,52 @@ def test_update_failure_closes_route_and_prevents_registration(tmp_path, listene
     assert events(listener, "/close") == [{"port": 12101}]
     assert not (tmp_path / "guard").exists()
     assert not [event for event in listener["events"]
-                if event[0] == "POST" and event[1] == "/admin/targets"]
+                if event[0] == "PUT" and event[1].startswith("/admin/targets/")]
+
+
+@pytest.mark.parametrize("failure", ["failed", "unreachable"])
+def test_direct_windows_update_failure_prevents_registration(tmp_path, listener, failure):
+    result, calls = run_playbook(tmp_path, listener, windows_result=failure)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert calls
+    assert not events(listener, "/admin/targets/target0")
+
+
+@pytest.mark.parametrize("os_type,stage,zones", [
+    ("linux", "ssh", []),
+    ("linux", "user", []),
+    ("linux", "user", ["online"]),
+    ("ios", "lookup", []),
+    ("iosxr", "lookup", []),
+    ("eos", "lookup", []),
+    ("junos", "lookup", []),
+    ("fortios", "lookup", []),
+    ("ios", "create", []),
+    ("iosxr", "update", []),
+    ("eos", "save", []),
+    ("ios", "lookup", ["online"]),
+])
+def test_unreachable_connection_fails_and_closes_route(tmp_path, listener, os_type, stage, zones):
+    result, _ = run_playbook(tmp_path, listener, os_type=os_type,
+                             unreachable_stage=stage, zones=zones)
+    assert result.returncode != 0, result.stdout + result.stderr
+    log = tmp_path / "unreachable.log"
+    assert log.exists() and stage in log.read_text().splitlines(), result.stdout + result.stderr
+    assert not events(listener, "/admin/targets/target0")
+    assert events(listener, "/close") == ([{"port": 12101}] if zones else [])
+    assert not (tmp_path / "guard").exists()
+
+
+@pytest.mark.parametrize("os_type,zones", [
+    ("linux", []), ("ios", []), ("iosxr", []), ("eos", []),
+    ("junos", []), ("fortios", []), ("ios", ["online"]),
+])
+def test_reachable_connection_still_updates_target(tmp_path, listener, os_type, zones):
+    result, _ = run_playbook(tmp_path, listener, os_type=os_type,
+                             unreachable_stage="none", zones=zones)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert events(listener, "/admin/targets/target0")
+    assert events(listener, "/close") == ([{"port": 12101}] if zones else [])
 
 
 def test_existing_route_is_not_overwritten_or_closed(tmp_path, listener):
@@ -256,7 +424,7 @@ def test_close_failure_keeps_guard_and_prevents_registration(tmp_path, listener)
     assert (tmp_path / "guard").exists()
     assert listener["routes"]
     assert not [event for event in listener["events"]
-                if event[0] == "POST" and event[1] == "/admin/targets"]
+                if event[0] == "PUT" and event[1].startswith("/admin/targets/")]
 
 
 def test_offline_connectors_do_not_register_or_close(tmp_path, listener):
@@ -267,7 +435,7 @@ def test_offline_connectors_do_not_register_or_close(tmp_path, listener):
     assert not events(listener, "/close")
     assert not (tmp_path / "guard").exists()
     assert not [event for event in listener["events"]
-                if event[0] == "POST" and event[1] == "/admin/targets"]
+                if event[0] == "PUT" and event[1].startswith("/admin/targets/")]
 
 
 def test_postgres_lock_is_held_until_playbook_finishes(monkeypatch):

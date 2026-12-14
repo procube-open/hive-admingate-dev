@@ -93,7 +93,10 @@
             }}
 
       - name: Run connection setup for the target OS.
-        when: (cs_obj.osType | default('', true) | trim) != ''
+        when:
+          - prov_operation == 'modify'
+          - prov_change_password | default(false) | bool
+          - (cs_obj.osType | default('', true) | trim) != ''
         block:
           - name: Set provisioning endpoint.
             set_fact:
@@ -187,8 +190,8 @@
                   msg: "Socket-warp connection setup failed for {{ cs_obj.osType }}."
                 no_log: false
                 when: socket_warp_client_ids | length > 0
-              - name: Report direct connection setup failure.
-                ansible.builtin.debug:
+              - name: Fail direct connection setup.
+                ansible.builtin.fail:
                   msg: "Connection setup failed for {{ cs_obj.osType | default('unknown') }}."
                 no_log: false
                 when: socket_warp_client_ids | length == 0

@@ -7,6 +7,11 @@
     show system admin "{{ login_id }}"
   register: result_check_user
 
+- name: Check user lookup reachability.
+  ansible.builtin.assert:
+    that:
+      - not (result_check_user.unreachable | default(false))
+
 - name: create user
   vars:
     ansible_connection: ssh
@@ -39,13 +44,12 @@
   register: socket_warp_fortios_update
   when: result_check_user.stdout_lines | length > 7
 
-- name: Check socket-warp user update reachability.
+- name: Check user update reachability.
   ansible.builtin.assert:
     that:
       - not (socket_warp_fortios_create.unreachable | default(false))
       - not (socket_warp_fortios_update.unreachable | default(false))
-      - not (socket_warp_fortios_create.skipped | default(false) and socket_warp_fortios_update.skipped | default(false))
-  when: socket_warp_client_ids | length > 0
+      - socket_warp_client_ids | length == 0 or not (socket_warp_fortios_create.skipped | default(false) and socket_warp_fortios_update.skipped | default(false))
 
 - name: remote login linux shell admin-exec
   expect:

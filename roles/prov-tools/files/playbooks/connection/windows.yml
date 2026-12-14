@@ -12,9 +12,8 @@
     ansible_port: "{{ provisioning_port }}"
     ansible_winrm_server_cert_validation: ignore
 
-- name: Check socket-warp WinRM reachability.
+- name: Check WinRM reachability.
   ansible.builtin.assert:
     that:
       - not (windows_user_result.unreachable | default(false))
-    fail_msg: "Socket-warp WinRM connection was unreachable."
-  when: socket_warp_client_ids | length > 0
+    fail_msg: "WinRM connection was unreachable."
