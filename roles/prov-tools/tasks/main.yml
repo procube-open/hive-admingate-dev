@@ -161,6 +161,7 @@
       - ncclient
       - pexpect
       - pywinrm
+      - psycopg[binary]
       - pan-python
       - pan-os-python
   vars:

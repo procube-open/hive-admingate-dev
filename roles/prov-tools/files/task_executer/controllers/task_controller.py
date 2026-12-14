@@ -36,8 +36,8 @@ TASK_RE = re.compile(r'^TASK \[([^\]]*)\] \*+$')
 PLAY_RECAP_RE = re.compile(r'^PLAY RECAP \*+$')
 
 
-def run_stdout_json(args, env):
-  proc = subprocess.run(args, capture_output=True, text=True, env={**os.environ, **env})
+def run_stdout_json(args, env, pass_fds=()):
+  proc = subprocess.run(args, capture_output=True, text=True, env={**os.environ, **env}, pass_fds=pass_fds)
   (text_output, _, json_output) = proc.stdout.rpartition('=== END OF TEXT OUTPUT ===:\n')
   try:
     result = json.loads(json_output)
@@ -165,7 +165,12 @@ class AnsibleExecuter:
           args.append('-C')
         args.append(f'playbooks/{playbook}')
         self.logger.debug(f'commnad={args}, env={env}')
-        (result, exit_code, text_output, stderr) = run_stdout_json(args, env)
+        if self.support_class == 'connection':
+          from task_executer.socket_warp_lock import provisioning_lock
+          with provisioning_lock() as lock_fd:
+            (result, exit_code, text_output, stderr) = run_stdout_json(args, env, (lock_fd,))
+        else:
+          (result, exit_code, text_output, stderr) = run_stdout_json(args, env)
         self.idm_logger.send_result(result)
         self.logger.debug(f'ansible-playbook result:\n{yaml.dump(result, allow_unicode=True)}{"text: " + text_output if text_output != "" else "" }{" error: " + stderr if stderr != "" else ""}\nexit code: {exit_code}')
         if exit_code !=0 :

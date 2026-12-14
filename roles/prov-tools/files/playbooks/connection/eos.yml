@@ -14,6 +14,7 @@
     update_password: always
     state: present
     privilege: 15
+  register: socket_warp_eos_create
   vars:
     ansible_connection: network_cli
     ansible_network_os: eos
@@ -25,14 +26,23 @@
     configured_password: "{{ login_password }}"
     update_password: always
     state: present
+  register: socket_warp_eos_update
   vars:
     ansible_connection: network_cli
     ansible_network_os: eos
   when: result_check_user.stdout[0] | length > 10
 
+- name: Check socket-warp user update reachability.
+  ansible.builtin.assert:
+    that:
+      - not (socket_warp_eos_create.unreachable | default(false))
+      - not (socket_warp_eos_update.unreachable | default(false))
+      - not (socket_warp_eos_create.skipped | default(false) and socket_warp_eos_update.skipped | default(false))
+  when: socket_warp_client_ids | length > 0
+
 - name: remote login linux shell admin-exec
   expect:
-    command: ssh -o StrictHostKeyChecking=no -p "{{ ansible_port }}" -l "{{ login_id }}" "{{ hostname }}"
+    command: ssh -o StrictHostKeyChecking=no -p "{{ ansible_port }}" -l "{{ login_id }}" "{{ provisioning_host }}"
     responses:
       ".*[Pp]assword:.*": "{{ login_password }}"
     timeout: 10
@@ -43,6 +53,13 @@
 - name: config save
   eos_command:
     commands: 'write mem'
+  register: socket_warp_eos_save
   vars:
     ansible_connection: network_cli
     ansible_network_os: eos
+
+- name: Check socket-warp configuration save reachability.
+  ansible.builtin.assert:
+    that:
+      - not (socket_warp_eos_save.unreachable | default(false))
+  when: socket_warp_client_ids | length > 0

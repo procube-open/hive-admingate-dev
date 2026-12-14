@@ -21,6 +21,7 @@
     next
     end
     exit
+  register: socket_warp_fortios_create
   when: result_check_user.stdout_lines | length < 5
 
 - name: update password
@@ -35,11 +36,20 @@
     next
     end
     exit
+  register: socket_warp_fortios_update
   when: result_check_user.stdout_lines | length > 7
+
+- name: Check socket-warp user update reachability.
+  ansible.builtin.assert:
+    that:
+      - not (socket_warp_fortios_create.unreachable | default(false))
+      - not (socket_warp_fortios_update.unreachable | default(false))
+      - not (socket_warp_fortios_create.skipped | default(false) and socket_warp_fortios_update.skipped | default(false))
+  when: socket_warp_client_ids | length > 0
 
 - name: remote login linux shell admin-exec
   expect:
-    command: ssh -o StrictHostKeyChecking=no -p "{{ ansible_port }}" -l "{{ login_id }}" "{{ hostname }}"
+    command: ssh -o StrictHostKeyChecking=no -p "{{ ansible_port }}" -l "{{ login_id }}" "{{ provisioning_host }}"
     responses:
       ".*[Pp]assword:.*": "{{ login_password }}"
     timeout: 10

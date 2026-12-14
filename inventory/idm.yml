@@ -146,6 +146,12 @@ services:
       from: almalinux:10
       roles:
         - prov-tools
+    environment:
+      SOCKET_WARP_LOCK_DB_HOST: postgres
+      SOCKET_WARP_LOCK_DB_NAME: admingate_app
+      SOCKET_WARP_LOCK_DB_USER: admingate_user
+      SOCKET_WARP_LOCK_DB_PASSWORD: "{{ db_password }}"
+      SOCKET_WARP_PROV_PORT: "12101"
     placement:
       constraints:
         - node.labels.guacamole == true

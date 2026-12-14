@@ -1,0 +1,376 @@
+import json
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PLAYBOOKS = ROOT / "roles/prov-tools/files/playbooks"
+
+
+@pytest.fixture
+def listener():
+    state = {"events": [], "routes": [], "offline": [], "open_response": None,
+             "close_status": 200}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, status, value):
+            content = value.encode() if isinstance(value, str) else json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        def handle_request(self):
+            length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(length)) if length else None
+            state["events"].append((self.command, self.path, body))
+            if self.path == "/list":
+                self.respond(200, state["routes"])
+            elif self.path == "/open":
+                if not isinstance(body["port"], int) or not isinstance(body["connect_port"], int):
+                    self.respond(400, "ports must be integers")
+                elif body["uid"] in state["offline"]:
+                    self.respond(500, "No QUIC connection exists for the specified UID.")
+                elif state["open_response"]:
+                    self.respond(200, state["open_response"])
+                else:
+                    state["routes"] = [body]
+                    self.respond(200, "TcpListener created successfully!")
+            elif self.path == "/close":
+                if not isinstance(body["port"], int):
+                    self.respond(400, "port must be an integer")
+                elif state["close_status"] != 200:
+                    self.respond(state["close_status"], "close failed")
+                else:
+                    state["routes"] = []
+                    self.respond(200, "Task canceled")
+            elif self.path == "/admin/targets" and self.command == "GET":
+                self.respond(200, [])
+            elif self.path == "/admin/targets" and self.command == "POST":
+                self.respond(201, {})
+            else:
+                self.respond(404, {})
+
+        do_GET = handle_request
+        do_POST = handle_request
+        do_DELETE = handle_request
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    state["url"] = f"http://127.0.0.1:{server.server_port}"
+    yield state
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+def run_playbook(tmp_path, listener, *, zones=None, windows_result="ok", count=1,
+                 os_type="windows", port=3389):
+    shutil.copytree(PLAYBOOKS / "connection", tmp_path / "connection", dirs_exist_ok=True)
+    playbook = yaml.safe_load((PLAYBOOKS / "connection.yml").read_text())
+    playbook[0]["vars"]["core_server_admin_base_url"] = listener["url"]
+    playbook[0]["vars"]["ansible_python_interpreter"] = sys.executable
+    playbook[0]["vars"]["socket_warp_guard_script"] = str(tmp_path / "guard.py")
+    (tmp_path / "guard.py").write_text(
+        """\
+import os
+from pathlib import Path
+import sys
+import uuid
+
+path = Path(os.environ["GUARD_FILE"])
+if sys.argv[1] == "acquire":
+    token = str(uuid.uuid4())
+    with path.open("x") as output:
+        output.write(token)
+    print(token)
+elif sys.argv[1] == "release" and path.read_text() == sys.argv[2]:
+    path.unlink()
+else:
+    raise SystemExit(1)
+"""
+    )
+    (tmp_path / "connection.yml").write_text(yaml.safe_dump(playbook, allow_unicode=True))
+    (tmp_path / "ansible.cfg").write_text("[defaults]\n")
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir(exist_ok=True)
+    (plugin_dir / "win_user.py").write_text(
+        """\
+import json
+import os
+from ansible.plugins.action import ActionBase
+
+class ActionModule(ActionBase):
+    def run(self, tmp=None, task_vars=None):
+        def resolve(name):
+            return self._templar.template(task_vars[name], fail_on_undefined=True)
+        with open(os.environ["WIN_USER_LOG"], "a") as out:
+            out.write(json.dumps({key: resolve(key) for key in ("ansible_host", "ansible_port")}) + "\\n")
+        status = os.environ["WIN_USER_RESULT"]
+        if status == "unreachable":
+            return {"unreachable": True, "msg": "unreachable"}
+        if status == "failed":
+            return {"failed": True, "msg": "update failed"}
+        return {"changed": True}
+"""
+    )
+    targets = {}
+    for index in range(count):
+        targets[f"target{index}"] = {
+            "id": f"target{index}", "hostname": f"windows{index}.example",
+            "connectionSpecification": "spec", "prov_operation": "add",
+            "swcZone": zones or [],
+        }
+    inventory = {
+        "all": {
+            "hosts": {"spec": {
+                "osType": os_type, "protocol": "rdp", "port": port,
+                "ansibleID": "admin", "ansiblePassword": "admin-password",
+                "username": "user", "password": "password",
+            }},
+            "children": {"connections": {"hosts": targets}},
+        }
+    }
+    inventory_path = tmp_path / "inventory.json"
+    inventory_path.write_text(json.dumps(inventory))
+    log_path = tmp_path / "win-user.jsonl"
+    env = {
+        **os.environ,
+        "ANSIBLE_CONFIG": str(tmp_path / "ansible.cfg"),
+        "ANSIBLE_ACTION_PLUGINS": str(plugin_dir),
+        "SOCKET_WARP_LISTENER_API_URL": listener["url"],
+        "SOCKET_WARP_CONNECT_HOST": "listener.example",
+        "SOCKET_WARP_PROV_PORT": "12101",
+        "WIN_USER_LOG": str(log_path),
+        "WIN_USER_RESULT": windows_result,
+        "GUARD_FILE": str(tmp_path / "guard"),
+    }
+    result = subprocess.run(
+        [str(Path(sys.executable).parent / "ansible-playbook"), "-i", str(inventory_path),
+         str(tmp_path / "connection.yml")],
+        capture_output=True, text=True, env=env, timeout=90,
+    )
+    calls = [json.loads(line) for line in log_path.read_text().splitlines()] if log_path.exists() else []
+    return result, calls
+
+
+def events(listener, path):
+    return [body for _, event_path, body in listener["events"] if event_path == path]
+
+
+def test_direct_windows_connection_is_unchanged(tmp_path, listener):
+    result, calls = run_playbook(tmp_path, listener)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == [{"ansible_host": "windows0.example", "ansible_port": "5985"}]
+    assert not events(listener, "/open")
+    assert events(listener, "/admin/targets")[-1]["hostname"] == "windows0.example"
+
+
+def test_direct_connection_with_missing_port_retains_existing_failure_handling(tmp_path, listener):
+    result, _ = run_playbook(tmp_path, listener, os_type="linux", port=None)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not events(listener, "/open")
+    assert events(listener, "/admin/targets")[-1]["hostname"] == "windows0.example"
+
+
+def test_socket_warp_requires_valid_target_port(tmp_path, listener):
+    result, _ = run_playbook(tmp_path, listener, zones=["online"], os_type="linux", port=None)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert not events(listener, "/open")
+
+
+def test_windows_connections_use_and_close_reserved_route_sequentially(tmp_path, listener):
+    listener["offline"] = ["offline"]
+    result, calls = run_playbook(tmp_path, listener, zones=["offline", "online"], count=2)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == [{"ansible_host": "listener.example", "ansible_port": "12101"}] * 2
+    opens = events(listener, "/open")
+    assert [(entry["uid"], entry["connect_address"], entry["connect_port"], entry["port"])
+            for entry in opens] == [
+        ("offline", "windows0.example", 5985, 12101),
+        ("online", "windows0.example", 5985, 12101),
+        ("offline", "windows1.example", 5985, 12101),
+        ("online", "windows1.example", 5985, 12101),
+    ]
+    assert events(listener, "/close") == [{"port": 12101}, {"port": 12101}]
+    operations = [path for method, path, _ in listener["events"] if method != "GET"]
+    assert operations == ["/open", "/open", "/close", "/admin/targets"] * 2
+    created = [body for method, path, body in listener["events"]
+               if method == "POST" and path == "/admin/targets"]
+    assert [(item["hostname"], item["port"]) for item in created] == [
+        ("windows0.example", 3389), ("windows1.example", 3389)]
+    assert created[0]["params"]["socket_warp_client_ids"] == ["offline", "online"]
+
+
+@pytest.mark.parametrize("failure", ["failed", "unreachable"])
+def test_update_failure_closes_route_and_prevents_registration(tmp_path, listener, failure):
+    result, _ = run_playbook(tmp_path, listener, zones=["online"], windows_result=failure)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert events(listener, "/close") == [{"port": 12101}]
+    assert not (tmp_path / "guard").exists()
+    assert not [event for event in listener["events"]
+                if event[0] == "POST" and event[1] == "/admin/targets"]
+
+
+def test_existing_route_is_not_overwritten_or_closed(tmp_path, listener):
+    listener["routes"] = [{"port": 12101, "uid": "other"}]
+    result, calls = run_playbook(tmp_path, listener, zones=["online"])
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert not calls
+    assert not events(listener, "/open")
+    assert not events(listener, "/close")
+
+
+def test_unexpected_existing_route_response_is_not_closed(tmp_path, listener):
+    listener["open_response"] = "Route updated on existing TcpListener"
+    result, calls = run_playbook(tmp_path, listener, zones=["online"])
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert not calls
+    assert not events(listener, "/close")
+    assert (tmp_path / "guard").exists()
+    before = len(events(listener, "/open"))
+    result, _ = run_playbook(tmp_path, listener, zones=["online"])
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert len(events(listener, "/open")) == before
+
+
+def test_close_failure_keeps_guard_and_prevents_registration(tmp_path, listener):
+    listener["close_status"] = 500
+    result, _ = run_playbook(tmp_path, listener, zones=["online"])
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert (tmp_path / "guard").exists()
+    assert listener["routes"]
+    assert not [event for event in listener["events"]
+                if event[0] == "POST" and event[1] == "/admin/targets"]
+
+
+def test_offline_connectors_do_not_register_or_close(tmp_path, listener):
+    listener["offline"] = ["offline"]
+    result, calls = run_playbook(tmp_path, listener, zones=["offline"])
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert not calls
+    assert not events(listener, "/close")
+    assert not (tmp_path / "guard").exists()
+    assert not [event for event in listener["events"]
+                if event[0] == "POST" and event[1] == "/admin/targets"]
+
+
+def test_postgres_lock_is_held_until_playbook_finishes(monkeypatch):
+    module_path = ROOT / "roles/prov-tools/files/task_executer/socket_warp_lock.py"
+    spec = importlib.util.spec_from_file_location("socket_warp_lock_test", module_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    db_lock = threading.Lock()
+    first_entered, release_first, second_attempted, second_entered = (
+        threading.Event() for _ in range(4)
+    )
+    executions = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            db_lock.release()
+
+        def execute(self, query, args):
+            executions.append((query, args))
+            if len(executions) == 2:
+                second_attempted.set()
+            db_lock.acquire()
+
+        def fileno(self):
+            return 42
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda **_: Connection()))
+    monkeypatch.setenv("SOCKET_WARP_PROV_PORT", "12101")
+
+    def first():
+        with module.provisioning_lock() as fd:
+            assert fd == 42
+            first_entered.set()
+            assert release_first.wait(5)
+
+    def second():
+        with module.provisioning_lock():
+            second_entered.set()
+
+    t1 = threading.Thread(target=first)
+    t2 = threading.Thread(target=second)
+    t1.start()
+    assert first_entered.wait(5)
+    t2.start()
+    assert second_attempted.wait(5)
+    try:
+        assert not second_entered.is_set()
+    finally:
+        release_first.set()
+        t1.join(5)
+        t2.join(5)
+    assert second_entered.is_set()
+    assert executions == [
+        ("SELECT pg_advisory_lock(hashtext(%s), %s)", ("idm3-socket-warp", 12101))
+    ] * 2
+
+
+def test_persistent_guard_requires_ownership_to_release(monkeypatch):
+    module_path = ROOT / "roles/prov-tools/files/task_executer/socket_warp_lock.py"
+    spec = importlib.util.spec_from_file_location("socket_warp_guard_test", module_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    markers = {}
+
+    class Result:
+        def __init__(self, value):
+            self.value = value
+
+        def fetchone(self):
+            return self.value
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def execute(self, query, args=None):
+            if "INSERT INTO" in query:
+                port, token = args
+                if port in markers:
+                    return Result(None)
+                markers[port] = token
+                return Result((port,))
+            if "DELETE FROM" in query:
+                port, token = args
+                if markers.get(port) != token:
+                    return Result(None)
+                del markers[port]
+                return Result((port,))
+            return Result(None)
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda **_: Connection()))
+    monkeypatch.setenv("SOCKET_WARP_PROV_PORT", "12101")
+    token = module.acquire_guard()
+    with pytest.raises(RuntimeError, match="requires inspection"):
+        module.acquire_guard()
+    with pytest.raises(RuntimeError, match="no longer owned"):
+        module.release_guard("other")
+    assert markers == {12101: token}
+    module.release_guard(token)
+    assert not markers

@@ -75,7 +75,7 @@ services:
     environment:
       PORT: "8080"
       ADMIN_PORT: "8081"
-      RUST_LOG: "debug"
+      # RUST_LOG: "debug"
       ADMINGATE_DATABASE_URL: "postgresql://admingate_user:{{ db_password }}@postgres:5432/admingate_app"
       ADMINGATE_SEAWEEDFS_FILER_URL: "http://seaweedfs-filer:8888"
       ADMINGATE_RECORDING_STORAGE: "seaweedfs"
