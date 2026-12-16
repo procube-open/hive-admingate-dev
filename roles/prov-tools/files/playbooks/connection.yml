@@ -9,6 +9,7 @@
     api_user: provtools
     core_server_admin_base_url: http://admingate-core-server:8081
     socket_warp_guard_script: /root/task_executer/socket_warp_lock.py
+    password_change_fail_on_error: "{{ lookup('env', 'PROV_TOOLS_PASSWORD_CHANGE_FAIL_ON_ERROR') | default('false', true) | bool }}"
     admin_headers:
       HTTP_REMOTEUSER: "{{ api_user }}"
       X-Auth-Role: ADMIN
@@ -167,6 +168,13 @@
                     - provisioning_socket_open | bool
                   fail_msg: "No configured socket-warp connector is connected."
                 no_log: false
+                when: password_change_fail_on_error | bool
+
+              - name: Report unavailable provisioning route.
+                ansible.builtin.debug:
+                  msg: "Password update was skipped: no configured socket-warp connector is connected."
+                no_log: false
+                when: not provisioning_socket_open | bool
 
               - name: Use socket-warp endpoint for connection setup.
                 set_fact:
@@ -174,6 +182,7 @@
                   provisioning_port: "{{ socket_warp_port | int }}"
 
           - name: Execute OS-specific connection setup.
+            when: socket_warp_client_ids | length == 0 or provisioning_socket_open | bool
             block:
               - ansible.builtin.include_tasks: "connection/{{ cs_obj.osType }}.yml"
                 vars:
@@ -185,16 +194,16 @@
                   login_password: "{{ cs_obj.password }}"
             ignore_unreachable: true
             rescue:
-              - name: Fail socket-warp connection setup.
-                ansible.builtin.fail:
-                  msg: "Socket-warp connection setup failed for {{ cs_obj.osType }}."
+              - name: Report password update failure.
+                ansible.builtin.debug:
+                  msg: "Password update failed for {{ cs_obj.osType }}; continuing with target provisioning."
                 no_log: false
-                when: socket_warp_client_ids | length > 0
-              - name: Fail direct connection setup.
+                when: not password_change_fail_on_error | bool
+              - name: Fail connection setup.
                 ansible.builtin.fail:
                   msg: "Connection setup failed for {{ cs_obj.osType | default('unknown') }}."
                 no_log: false
-                when: socket_warp_client_ids | length == 0
+                when: password_change_fail_on_error | bool
         always:
           - name: Close socket-warp provisioning route.
             ansible.builtin.uri:

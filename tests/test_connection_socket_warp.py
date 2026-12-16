@@ -83,7 +83,8 @@ def listener():
 
 
 def run_playbook(tmp_path, listener, *, zones=None, windows_result="ok", count=1,
-                 os_type="windows", port=3389, prov_data=None, unreachable_stage=""):
+                 os_type="windows", port=3389, prov_data=None, unreachable_stage="",
+                 fail_on_error=None):
     shutil.copytree(PLAYBOOKS / "connection", tmp_path / "connection", dirs_exist_ok=True)
     if unreachable_stage and os_type != "windows":
         os_playbook_path = tmp_path / "connection" / f"{os_type}.yml"
@@ -159,7 +160,8 @@ class ActionModule(ActionBase):
         stage = {"check user": "lookup", "check for user": "lookup",
                  "create user": "create", "update user": "update",
                  "update password": "update", "config save": "save",
-                 "Add Users.": "user"}.get(name)
+                 "Add Users.": "user", "ssh login.": "login",
+                 "remote login linux shell admin-exec": "login"}.get(name)
         if stage:
             with open(os.environ["UNREACHABLE_LOG"], "a") as out:
                 out.write(stage + "\\n")
@@ -215,6 +217,9 @@ class ActionModule(ActionBase):
         "UNREACHABLE_LOG": str(tmp_path / "unreachable.log"),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
+    env.pop("PROV_TOOLS_PASSWORD_CHANGE_FAIL_ON_ERROR", None)
+    if fail_on_error is not None:
+        env["PROV_TOOLS_PASSWORD_CHANGE_FAIL_ON_ERROR"] = fail_on_error
     result = subprocess.run(
         [str(Path(sys.executable).parent / "ansible-playbook"), "-i", str(inventory_path),
          str(tmp_path / "connection.yml")],
@@ -302,7 +307,7 @@ def test_direct_windows_connection_is_unchanged(tmp_path, listener):
 
 
 def test_direct_connection_with_missing_port_fails(tmp_path, listener):
-    result, _ = run_playbook(tmp_path, listener, os_type="linux", port=None)
+    result, _ = run_playbook(tmp_path, listener, os_type="linux", port=None, fail_on_error="true")
     assert result.returncode != 0, result.stdout + result.stderr
     assert not events(listener, "/open")
     assert not events(listener, "/admin/targets/target0")
@@ -342,7 +347,8 @@ def test_windows_connections_use_and_close_reserved_route_sequentially(tmp_path,
 
 @pytest.mark.parametrize("failure", ["failed", "unreachable"])
 def test_update_failure_closes_route_and_prevents_registration(tmp_path, listener, failure):
-    result, _ = run_playbook(tmp_path, listener, zones=["online"], windows_result=failure)
+    result, _ = run_playbook(tmp_path, listener, zones=["online"], windows_result=failure,
+                             fail_on_error="true")
     assert result.returncode != 0, result.stdout + result.stderr
     assert events(listener, "/close") == [{"port": 12101}]
     assert not (tmp_path / "guard").exists()
@@ -352,7 +358,7 @@ def test_update_failure_closes_route_and_prevents_registration(tmp_path, listene
 
 @pytest.mark.parametrize("failure", ["failed", "unreachable"])
 def test_direct_windows_update_failure_prevents_registration(tmp_path, listener, failure):
-    result, calls = run_playbook(tmp_path, listener, windows_result=failure)
+    result, calls = run_playbook(tmp_path, listener, windows_result=failure, fail_on_error="true")
     assert result.returncode != 0, result.stdout + result.stderr
     assert calls
     assert not events(listener, "/admin/targets/target0")
@@ -371,10 +377,12 @@ def test_direct_windows_update_failure_prevents_registration(tmp_path, listener,
     ("iosxr", "update", []),
     ("eos", "save", []),
     ("ios", "lookup", ["online"]),
+    ("linux", "login", []),
+    ("ios", "login", ["online"]),
 ])
 def test_unreachable_connection_fails_and_closes_route(tmp_path, listener, os_type, stage, zones):
     result, _ = run_playbook(tmp_path, listener, os_type=os_type,
-                             unreachable_stage=stage, zones=zones)
+                             unreachable_stage=stage, zones=zones, fail_on_error="true")
     assert result.returncode != 0, result.stdout + result.stderr
     log = tmp_path / "unreachable.log"
     assert log.exists() and stage in log.read_text().splitlines(), result.stdout + result.stderr
@@ -429,13 +437,59 @@ def test_close_failure_keeps_guard_and_prevents_registration(tmp_path, listener)
 
 def test_offline_connectors_do_not_register_or_close(tmp_path, listener):
     listener["offline"] = ["offline"]
-    result, calls = run_playbook(tmp_path, listener, zones=["offline"])
+    result, calls = run_playbook(tmp_path, listener, zones=["offline"], fail_on_error="true")
     assert result.returncode != 0, result.stdout + result.stderr
     assert not calls
     assert not events(listener, "/close")
     assert not (tmp_path / "guard").exists()
     assert not [event for event in listener["events"]
                 if event[0] == "PUT" and event[1].startswith("/admin/targets/")]
+
+
+@pytest.mark.parametrize("failure,zones,setting", [
+    ("failed", [], None),
+    ("unreachable", [], "false"),
+    ("failed", ["online"], "false"),
+    ("unreachable", ["online"], None),
+])
+def test_update_failure_continues_by_default(tmp_path, listener, failure, zones, setting):
+    result, calls = run_playbook(tmp_path, listener, zones=zones, windows_result=failure,
+                                 count=2, fail_on_error=setting)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(calls) == 2
+    assert events(listener, "/admin/targets/target0")
+    assert events(listener, "/admin/targets/target1")
+    assert events(listener, "/close") == ([{"port": 12101}] * 2 if zones else [])
+    assert not (tmp_path / "guard").exists()
+    assert "Password update failed" in result.stdout
+
+
+@pytest.mark.parametrize("os_type,stage,zones", [
+    ("linux", "ssh", []),
+    ("linux", "user", ["online"]),
+    ("ios", "lookup", []),
+    ("ios", "login", ["online"]),
+])
+def test_unreachable_connection_continues_by_default(tmp_path, listener, os_type, stage, zones):
+    result, _ = run_playbook(tmp_path, listener, os_type=os_type,
+                             unreachable_stage=stage, zones=zones)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert stage in (tmp_path / "unreachable.log").read_text().splitlines()
+    assert events(listener, "/admin/targets/target0")
+    assert events(listener, "/close") == ([{"port": 12101}] if zones else [])
+    assert not (tmp_path / "guard").exists()
+    assert "Password update failed" in result.stdout
+
+
+def test_offline_connectors_continue_by_default(tmp_path, listener):
+    listener["offline"] = ["offline"]
+    result, calls = run_playbook(tmp_path, listener, zones=["offline"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not calls
+    assert not events(listener, "/close")
+    assert not (tmp_path / "guard").exists()
+    assert events(listener, "/admin/targets/target0")
+    assert "Password update was skipped" in result.stdout
 
 
 def test_postgres_lock_is_held_until_playbook_finishes(monkeypatch):

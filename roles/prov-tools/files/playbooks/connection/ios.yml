@@ -58,9 +58,15 @@
     responses:
       ".*[Pp]assword:.*": "{{ login_password }}"
     timeout: 10
+  register: login_check
   changed_when: false
   vars:
     ansible_connection: local
+
+- name: Check login reachability.
+  ansible.builtin.assert:
+    that:
+      - not (login_check.unreachable | default(false))
 
 - name: config save
   ios_command:
