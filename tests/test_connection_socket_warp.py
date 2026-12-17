@@ -333,6 +333,32 @@ def test_connection_specification_domain_is_provisioned(
         assert body["params"]["domain"] == expected_domain
 
 
+@pytest.mark.parametrize("operation,spec_overrides,expected_security", [
+    ("add", {"security": "nla"}, "nla"),
+    ("modify", {"security": "tls"}, "tls"),
+    ("add", {}, None),
+    ("modify", {"security": None}, None),
+    ("modify", {"security": ""}, None),
+    ("modify", {"security": "   "}, None),
+])
+def test_connection_specification_security_is_provisioned(
+        tmp_path, listener, operation, spec_overrides, expected_security):
+    prov_data = [{
+        "id": "target0", "hostname": "windows0.example",
+        "connectionSpecification": "spec", "prov_operation": operation,
+    }]
+    result, _ = run_playbook(tmp_path, listener, prov_data=prov_data,
+                             spec_overrides={"domain": "TEST", **spec_overrides})
+    assert result.returncode == 0, result.stdout + result.stderr
+    path = "/admin/targets" if operation == "add" else "/admin/targets/target0"
+    body = events(listener, path)[-1]
+    assert body["params"]["domain"] == "TEST"
+    if expected_security is None:
+        assert "security" not in body["params"]
+    else:
+        assert body["params"]["security"] == expected_security
+
+
 def test_direct_connection_with_missing_port_fails(tmp_path, listener):
     result, _ = run_playbook(tmp_path, listener, os_type="linux", port=None, fail_on_error="true")
     assert result.returncode != 0, result.stdout + result.stderr

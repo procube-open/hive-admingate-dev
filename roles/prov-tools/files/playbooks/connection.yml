@@ -249,6 +249,11 @@
           target_params: "{{ target_params | combine({'domain': cs_obj.domain}) }}"
         when: cs_obj.domain is defined and cs_obj.domain is not none and (cs_obj.domain | string | trim) != ''
 
+      - name: Add security to target params.
+        set_fact:
+          target_params: "{{ target_params | combine({'security': cs_obj.security}) }}"
+        when: cs_obj.security is defined and cs_obj.security is not none and (cs_obj.security | string | trim) != ''
+
       - name: Add private key to target params.
         set_fact:
           target_params: "{{ target_params | combine({'private_key': cs_obj.privateKey}) }}"
