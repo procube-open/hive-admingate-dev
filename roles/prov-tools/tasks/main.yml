@@ -39,6 +39,7 @@
     - requests
     - connexion<3
     - swagger-ui-bundle
+    - six
     - python_dateutil
     - openpyxl
     - cryptography

@@ -244,6 +244,11 @@
           target_params: "{{ target_params | combine({'osType': cs_obj.osType}) }}"
         when: cs_obj.osType is defined and cs_obj.osType is not none and (cs_obj.osType | string | trim) != ''
 
+      - name: Add domain to target params.
+        set_fact:
+          target_params: "{{ target_params | combine({'domain': cs_obj.domain}) }}"
+        when: cs_obj.domain is defined and cs_obj.domain is not none and (cs_obj.domain | string | trim) != ''
+
       - name: Add private key to target params.
         set_fact:
           target_params: "{{ target_params | combine({'private_key': cs_obj.privateKey}) }}"

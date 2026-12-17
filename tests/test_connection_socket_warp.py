@@ -84,7 +84,7 @@ def listener():
 
 def run_playbook(tmp_path, listener, *, zones=None, windows_result="ok", count=1,
                  os_type="windows", port=3389, prov_data=None, unreachable_stage="",
-                 fail_on_error=None):
+                 fail_on_error=None, spec_overrides=None):
     shutil.copytree(PLAYBOOKS / "connection", tmp_path / "connection", dirs_exist_ok=True)
     if unreachable_stage and os_type != "windows":
         os_playbook_path = tmp_path / "connection" / f"{os_type}.yml"
@@ -196,6 +196,7 @@ class ActionModule(ActionBase):
                 "osType": os_type, "protocol": "rdp", "port": port,
                 "ansibleID": "admin", "ansiblePassword": "admin-password",
                 "username": "user", "password": "password",
+                **(spec_overrides or {}),
             }},
             "children": {"connections": {"hosts": targets}},
         }
@@ -304,6 +305,32 @@ def test_direct_windows_connection_is_unchanged(tmp_path, listener):
     assert calls == [{"ansible_host": "windows0.example", "ansible_port": "5985"}]
     assert not events(listener, "/open")
     assert events(listener, "/admin/targets/target0")[-1]["hostname"] == "windows0.example"
+
+
+@pytest.mark.parametrize("operation,spec_overrides,expected_domain", [
+    ("add", {"domain": "TEST"}, "TEST"),
+    ("modify", {"domain": "TEST"}, "TEST"),
+    ("add", {}, None),
+    ("modify", {"domain": None}, None),
+    ("modify", {"domain": ""}, None),
+    ("modify", {"domain": "   "}, None),
+])
+def test_connection_specification_domain_is_provisioned(
+        tmp_path, listener, operation, spec_overrides, expected_domain):
+    prov_data = [{
+        "id": "target0", "hostname": "windows0.example",
+        "connectionSpecification": "spec", "prov_operation": operation,
+    }]
+    result, _ = run_playbook(tmp_path, listener, prov_data=prov_data,
+                             spec_overrides=spec_overrides)
+    assert result.returncode == 0, result.stdout + result.stderr
+    path = "/admin/targets" if operation == "add" else "/admin/targets/target0"
+    body = events(listener, path)[-1]
+    assert body["params"]["osType"] == "windows"
+    if expected_domain is None:
+        assert "domain" not in body["params"]
+    else:
+        assert body["params"]["domain"] == expected_domain
 
 
 def test_direct_connection_with_missing_port_fails(tmp_path, listener):
