@@ -20,7 +20,8 @@ PLAYBOOKS = ROOT / "roles/prov-tools/files/playbooks"
 @pytest.fixture
 def listener():
     state = {"events": [], "routes": [], "offline": [], "open_response": None,
-             "close_status": 200, "targets": []}
+             "close_status": 200, "targets": [], "other_targets": [],
+             "target_status": {}}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -62,6 +63,16 @@ def listener():
                 self.respond(200, state["targets"])
             elif self.path == "/admin/targets" and self.command == "POST":
                 self.respond(201, {})
+            elif self.path.startswith("/admin/targets/") and self.command == "GET":
+                target_id = self.path.removeprefix("/admin/targets/")
+                target = next((target for target in state["targets"]
+                               if target["id"] == target_id), None)
+                if target_id in state["target_status"]:
+                    self.respond(state["target_status"][target_id], {})
+                elif target:
+                    self.respond(200, {**target, "password": "sensitive-test-password"})
+                else:
+                    self.respond(404, {})
             elif self.path.startswith("/admin/targets/") and self.command in ("PUT", "DELETE"):
                 self.respond(200, {})
             else:
@@ -188,8 +199,10 @@ class ActionModule(ActionBase):
             "prov_change_password": True, "swcZone": zones or [],
         } for index in range(count)]
     targets = {target["id"]: target for target in prov_data}
-    listener["targets"] = [{"id": target["id"], "name": target["id"]}
-                           for target in prov_data if target["prov_operation"] != "add"]
+    listener["targets"] = [
+        {"id": target["id"], "name": target["id"]}
+        for target in prov_data if target["prov_operation"] != "add"
+    ] + listener["other_targets"]
     inventory = {
         "all": {
             "hosts": {"spec": {
@@ -231,7 +244,8 @@ class ActionModule(ActionBase):
 
 
 def events(listener, path):
-    return [body for _, event_path, body in listener["events"] if event_path == path]
+    return [body for method, event_path, body in listener["events"]
+            if event_path == path and (method != "GET" or not path.startswith("/admin/targets"))]
 
 
 def test_only_password_date_updates_connect_to_targets(tmp_path, listener, monkeypatch):
@@ -296,7 +310,7 @@ def test_only_password_date_updates_connect_to_targets(tmp_path, listener, monke
         ("PUT", "/admin/targets/target5"),
         ("DELETE", "/admin/targets/target6"),
     ]
-    assert events(listener, "/admin/targets")[1]["params"]["socket_warp_client_ids"] == ["online"]
+    assert events(listener, "/admin/targets")[0]["params"]["socket_warp_client_ids"] == ["online"]
 
 
 def test_direct_windows_connection_is_unchanged(tmp_path, listener):
@@ -305,6 +319,46 @@ def test_direct_windows_connection_is_unchanged(tmp_path, listener):
     assert calls == [{"ansible_host": "windows0.example", "ansible_port": "5985"}]
     assert not events(listener, "/open")
     assert events(listener, "/admin/targets/target0")[-1]["hostname"] == "windows0.example"
+
+
+def test_multiple_updates_only_read_their_own_targets(tmp_path, listener):
+    listener["other_targets"] = [{"id": f"other{index}", "name": f"other{index}"}
+                                 for index in range(300)]
+    prov_data = [{
+        "id": f"target{index}", "hostname": f"host{index}.example",
+        "connectionSpecification": "spec", "prov_operation": "modify",
+    } for index in range(3)]
+    result, _ = run_playbook(tmp_path, listener, prov_data=prov_data)
+    assert result.returncode == 0, result.stdout + result.stderr
+    target_events = [(method, path, body) for method, path, body in listener["events"]
+                     if path.startswith("/admin/targets")]
+    assert [(method, path) for method, path, _ in target_events] == [
+        (method, f"/admin/targets/target{index}")
+        for index in range(3) for method in ("GET", "PUT")
+    ]
+    assert [body["hostname"] for method, _, body in target_events if method == "PUT"] == [
+        f"host{index}.example" for index in range(3)
+    ]
+    assert result.stdout.count("TASK [Find existing target.]") == 3
+    assert "sensitive-test-password" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("status", [404, 500])
+def test_missing_or_unavailable_target_does_not_update_another(tmp_path, listener, status):
+    listener["target_status"]["target1"] = status
+    prov_data = [{
+        "id": f"target{index}", "hostname": f"host{index}.example",
+        "connectionSpecification": "spec", "prov_operation": "modify",
+    } for index in range(2)]
+    result, _ = run_playbook(tmp_path, listener, prov_data=prov_data)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert [(method, path) for method, path, _ in listener["events"]
+            if path.startswith("/admin/targets")] == [
+        ("GET", "/admin/targets/target0"), ("PUT", "/admin/targets/target0"),
+        ("GET", "/admin/targets/target1"),
+    ]
+    if status == 404:
+        assert "target target1 was not found in Core Server" in result.stdout
 
 
 @pytest.mark.parametrize("operation,spec_overrides,expected_domain", [
