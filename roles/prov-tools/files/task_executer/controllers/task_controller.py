@@ -59,11 +59,15 @@ class IDMLogger:
     self.userid = userid
     self.url = baseurl + '?_ignoreWarning=true'
     self.contexttemplate = dict(class_name=class_name, playbook=playbook)
+    self.session = requests.Session()
+
+  def close(self):
+    self.session.close()
 
   def _post2idm(self, data):
     headers = {'http_systemaccount': self.userid}
     try:
-      response = requests.post(self.url, headers=headers, json=data)
+      response = self.session.post(self.url, headers=headers, json=data)
       response.raise_for_status()
       return response.json()
     except (requests.exceptions.RequestException, ValueError) as err:
@@ -204,6 +208,8 @@ class AnsibleExecuter:
       self.logger.exception(f'=== ERROR task id: {self.task_id} at {time.strftime("%Y-%m-%d %H:%M:%S %z")} : {err} ＝＝＝')
       self.idm_logger.send_error(str(err))
       return ('failed', str(err))
+    finally:
+      self.idm_logger.close()
     return ('completed', f'task id: {self.task_id} end at {time.strftime("%Y-%m-%d %H:%M:%S %z")}')
 
 file_dir = os.path.dirname(os.path.abspath(__file__))

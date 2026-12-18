@@ -21,25 +21,22 @@
     cs_obj: "{{ hostvars[connectionSpecification] if (connectionSpecification | default('')) in hostvars else {} }}"
 
   tasks:
-  - name: Get targets.
+  - name: Find existing target.
     uri:
-      url: "{{ core_server_admin_base_url }}/admin/targets"
+      url: "{{ core_server_admin_base_url }}/admin/targets/{{ id }}"
       headers: "{{ admin_headers }}"
       method: GET
       validate_certs: false
-      return_content: yes
-      status_code: 200
-    register: admin_targets
+      status_code: [200, 404]
+    register: admin_target
+    no_log: true
 
-  - name: Find existing target ID.
+  - name: Set existing target ID.
     set_fact:
-      target_id: "{{ item.id }}"
+      target_id: "{{ id }}"
     when:
-      - item.id == id
+      - admin_target.status == 200
       - target_id is not defined
-    loop: "{{ admin_targets.json | default([]) }}"
-    loop_control:
-      label: "{{ item.name }}"
 
   - name: Ensure existing target was found.
     assert:
