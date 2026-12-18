@@ -8,6 +8,8 @@
     ansible_python_interpreter: /root/prov/bin/python
     api_user: provtools
     core_server_admin_base_url: http://admingate-core-server:8081
+    socket_warp_guard_script: /root/task_executer/socket_warp_lock.py
+    password_change_fail_on_error: "{{ lookup('env', 'PROV_TOOLS_PASSWORD_CHANGE_FAIL_ON_ERROR') | default('false', true) | bool }}"
     admin_headers:
       HTTP_REMOTEUSER: "{{ api_user }}"
       X-Auth-Role: ADMIN
@@ -19,25 +21,22 @@
     cs_obj: "{{ hostvars[connectionSpecification] if (connectionSpecification | default('')) in hostvars else {} }}"
 
   tasks:
-  - name: Get targets.
+  - name: Find existing target.
     uri:
-      url: "{{ core_server_admin_base_url }}/admin/targets"
+      url: "{{ core_server_admin_base_url }}/admin/targets/{{ id }}"
       headers: "{{ admin_headers }}"
       method: GET
       validate_certs: false
-      return_content: yes
-      status_code: 200
-    register: admin_targets
+      status_code: [200, 404]
+    register: admin_target
+    no_log: true
 
-  - name: Find existing target ID.
+  - name: Set existing target ID.
     set_fact:
-      target_id: "{{ item.id }}"
+      target_id: "{{ id }}"
     when:
-      - item.id == id
+      - admin_target.status == 200
       - target_id is not defined
-    loop: "{{ admin_targets.json | default([]) }}"
-    loop_control:
-      label: "{{ item.name }}"
 
   - name: Ensure existing target was found.
     assert:
@@ -68,30 +67,6 @@
     when: prov_operation != 'delete'
 
   - block:
-      - name: Run connection setup for the target OS.
-        block:
-          - name: Run OS-specific connection tasks.
-            ansible.builtin.include_tasks: "connection/{{ cs_obj.osType }}.yml"
-            when: (cs_obj.osType | default('', true) | trim) != ''
-            vars:
-              ansible_host: "{{ hostname }}"
-              ansible_user: "{{ cs_obj.ansibleID }}"
-              ansible_password: "{{ cs_obj.ansiblePassword }}"
-              ansible_port: "{{ 5985 if cs_obj.osType == 'windows' else cs_obj.port }}"
-              login_id: "{{ cs_obj.username }}"
-              login_password: "{{ cs_obj.password }}"
-        ignore_unreachable: true
-        rescue:
-          - name: Stop after connection setup failure.
-            ansible.builtin.debug:
-              msg: "Connection setup failed for {{ cs_obj.osType | default('unknown') }}."
-            no_log: false
-
-      - name: Build target params.
-        set_fact:
-          target_params:
-            web_sftp_enabled: "{{ cs_obj.web_sftp_enabled | default(true) | bool }}"
-
       - name: Read socket-warp client IDs.
         set_fact:
           swc_zone_value: "{{ swcZone | default(cs_obj.swcZone | default([], true), true) }}"
@@ -115,10 +90,166 @@
               | list
             }}
 
+      - name: Run connection setup for the target OS.
+        when:
+          - prov_operation == 'modify'
+          - prov_change_password | default(false) | bool
+          - (cs_obj.osType | default('', true) | trim) != ''
+        block:
+          - name: Set provisioning endpoint.
+            set_fact:
+              provisioning_host: "{{ hostname }}"
+              provisioning_port: "{{ 5985 if cs_obj.osType == 'windows' else cs_obj.port | default('', true) }}"
+              provisioning_socket_open: false
+              socket_warp_api: "{{ lookup('env', 'SOCKET_WARP_LISTENER_API_URL') or 'http://socket-warp-listener:8080' }}"
+              socket_warp_port: "{{ lookup('env', 'SOCKET_WARP_PROV_PORT') or '12101' }}"
+
+          - name: Open socket-warp provisioning route.
+            when: socket_warp_client_ids | length > 0
+            block:
+              - name: Validate provisioning port.
+                ansible.builtin.assert:
+                  that:
+                    - socket_warp_port | string is match('^[0-9]+$')
+                    - socket_warp_port | int > 0
+                    - socket_warp_port | int <= 65535
+                    - provisioning_port | string is match('^[0-9]+$')
+                    - provisioning_port | int > 0
+                    - provisioning_port | int <= 65535
+                no_log: false
+
+              - name: Reserve socket-warp provisioning port.
+                block:
+                  - ansible.builtin.command:
+                      argv:
+                        - "{{ ansible_python_interpreter }}"
+                        - "{{ socket_warp_guard_script }}"
+                        - acquire
+                    register: socket_warp_guard
+                    changed_when: false
+                rescue:
+                  - ansible.builtin.fail:
+                      msg: "Socket-warp reservation is unavailable or requires inspection."
+                    no_log: false
+
+              - name: Mark unused provisioning port as safe.
+                set_fact:
+                  socket_warp_guard_safe: true
+
+              - name: Read existing socket-warp routes.
+                ansible.builtin.uri:
+                  url: "{{ socket_warp_api }}/list"
+                  method: GET
+                  return_content: true
+                  timeout: 15
+                  status_code: 200
+                register: socket_warp_routes
+
+              - name: Refuse to overwrite an existing route.
+                ansible.builtin.assert:
+                  that:
+                    - socket_warp_routes.json | selectattr('port', 'equalto', socket_warp_port | int) | list | length == 0
+                  fail_msg: "The reserved socket-warp provisioning port is already in use."
+                no_log: false
+
+              - name: Try configured socket-warp connectors.
+                ansible.builtin.include_tasks: connection/socket-warp-open.yml
+                loop: "{{ socket_warp_client_ids }}"
+                loop_control:
+                  loop_var: socket_warp_client_id
+                when: not provisioning_socket_open | bool
+
+              - name: Require an open provisioning route.
+                ansible.builtin.assert:
+                  that:
+                    - provisioning_socket_open | bool
+                  fail_msg: "No configured socket-warp connector is connected."
+                no_log: false
+                when: password_change_fail_on_error | bool
+
+              - name: Report unavailable provisioning route.
+                ansible.builtin.debug:
+                  msg: "Password update was skipped: no configured socket-warp connector is connected."
+                no_log: false
+                when: not provisioning_socket_open | bool
+
+              - name: Use socket-warp endpoint for connection setup.
+                set_fact:
+                  provisioning_host: "{{ lookup('env', 'SOCKET_WARP_CONNECT_HOST') or 'socket-warp-listener' }}"
+                  provisioning_port: "{{ socket_warp_port | int }}"
+
+          - name: Execute OS-specific connection setup.
+            when: socket_warp_client_ids | length == 0 or provisioning_socket_open | bool
+            block:
+              - ansible.builtin.include_tasks: "connection/{{ cs_obj.osType }}.yml"
+                vars:
+                  ansible_host: "{{ provisioning_host }}"
+                  ansible_user: "{{ cs_obj.ansibleID }}"
+                  ansible_password: "{{ cs_obj.ansiblePassword }}"
+                  ansible_port: "{{ provisioning_port }}"
+                  login_id: "{{ cs_obj.username }}"
+                  login_password: "{{ cs_obj.password }}"
+            ignore_unreachable: true
+            rescue:
+              - name: Report password update failure.
+                ansible.builtin.debug:
+                  msg: "Password update failed for {{ cs_obj.osType }}; continuing with target provisioning."
+                no_log: false
+                when: not password_change_fail_on_error | bool
+              - name: Fail connection setup.
+                ansible.builtin.fail:
+                  msg: "Connection setup failed for {{ cs_obj.osType | default('unknown') }}."
+                no_log: false
+                when: password_change_fail_on_error | bool
+        always:
+          - name: Close socket-warp provisioning route.
+            ansible.builtin.uri:
+              url: "{{ socket_warp_api }}/close"
+              method: DELETE
+              body_format: raw
+              headers:
+                Content-Type: application/json
+              body: "{{ {'port': socket_warp_port | int} | to_json }}"
+              timeout: 15
+              status_code: [200, 404]
+            when: provisioning_socket_open | default(false) | bool
+
+          - name: Mark closed provisioning route as safe.
+            set_fact:
+              socket_warp_guard_safe: true
+            when: provisioning_socket_open | default(false) | bool
+
+          - name: Release socket-warp provisioning reservation.
+            ansible.builtin.command:
+              argv:
+                - "{{ ansible_python_interpreter }}"
+                - "{{ socket_warp_guard_script }}"
+                - release
+                - "{{ socket_warp_guard.stdout }}"
+            changed_when: false
+            when:
+              - socket_warp_guard.rc | default(-1) == 0
+              - socket_warp_guard_safe | default(false) | bool
+
+      - name: Build target params.
+        set_fact:
+          target_params:
+            web_sftp_enabled: "{{ cs_obj.web_sftp_enabled | default(true) | bool }}"
+
       - name: Add osType to target params.
         set_fact:
           target_params: "{{ target_params | combine({'osType': cs_obj.osType}) }}"
         when: cs_obj.osType is defined and cs_obj.osType is not none and (cs_obj.osType | string | trim) != ''
+
+      - name: Add domain to target params.
+        set_fact:
+          target_params: "{{ target_params | combine({'domain': cs_obj.domain}) }}"
+        when: cs_obj.domain is defined and cs_obj.domain is not none and (cs_obj.domain | string | trim) != ''
+
+      - name: Add security to target params.
+        set_fact:
+          target_params: "{{ target_params | combine({'security': cs_obj.security}) }}"
+        when: cs_obj.security is defined and cs_obj.security is not none and (cs_obj.security | string | trim) != ''
 
       - name: Add private key to target params.
         set_fact:

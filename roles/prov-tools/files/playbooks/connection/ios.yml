@@ -9,6 +9,11 @@
     ansible_become: yes
     ansible_become_method: enable
 
+- name: Check user lookup reachability.
+  ansible.builtin.assert:
+    that:
+      - not (result_check_user.unreachable | default(false))
+
 - name: create user
   ios_user:
     name: "{{ login_id }}"
@@ -16,6 +21,7 @@
     update_password: always
     state: present
     privilege: 15
+  register: socket_warp_ios_create
   vars:
     ansible_connection: network_cli
     ansible_network_os: ios
@@ -30,6 +36,7 @@
     configured_password: "{{ login_password }}"
     update_password: always
     state: present
+  register: socket_warp_ios_update
   vars:
     ansible_connection: network_cli
     ansible_network_os: ios
@@ -38,21 +45,40 @@
     # ansible_become_password
   when: result_check_user.stdout[0] | length > 10
 
+- name: Check user update reachability.
+  ansible.builtin.assert:
+    that:
+      - not (socket_warp_ios_create.unreachable | default(false))
+      - not (socket_warp_ios_update.unreachable | default(false))
+      - socket_warp_client_ids | length == 0 or not (socket_warp_ios_create.skipped | default(false) and socket_warp_ios_update.skipped | default(false))
+
 - name: remote login linux shell admin-exec
   expect:
-    command: ssh -o StrictHostKeyChecking=no -p "{{ ansible_port }}" -l "{{ login_id }}" "{{ hostname }}"
+    command: ssh -o StrictHostKeyChecking=no -p "{{ ansible_port }}" -l "{{ login_id }}" "{{ provisioning_host }}"
     responses:
       ".*[Pp]assword:.*": "{{ login_password }}"
     timeout: 10
+  register: login_check
   changed_when: false
   vars:
     ansible_connection: local
 
+- name: Check login reachability.
+  ansible.builtin.assert:
+    that:
+      - not (login_check.unreachable | default(false))
+
 - name: config save
   ios_command:
     commands: 'write mem'
+  register: socket_warp_ios_save
   vars:
     ansible_connection: network_cli
     ansible_network_os: ios
     ansible_become: yes
     ansible_become_method: enable
+
+- name: Check configuration save reachability.
+  ansible.builtin.assert:
+    that:
+      - not (socket_warp_ios_save.unreachable | default(false))

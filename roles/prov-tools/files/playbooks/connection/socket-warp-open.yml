@@ -1,0 +1,48 @@
+---
+- name: Mark route opening as uncertain.
+  set_fact:
+    socket_warp_guard_safe: false
+
+- name: Open route through connector.
+  ansible.builtin.uri:
+    url: "{{ socket_warp_api }}/open"
+    method: POST
+    body_format: raw
+    headers:
+      Content-Type: application/json
+    body: >-
+      {{ {'uid': socket_warp_client_id, 'port': socket_warp_port | int,
+          'connect_address': hostname, 'connect_port': provisioning_port | int} | to_json }}
+    timeout: 15
+    return_content: true
+    status_code: [200, 500]
+  register: socket_warp_open_result
+  failed_when: false
+
+- name: Reject unexpected socket-warp errors.
+  ansible.builtin.assert:
+    that:
+      - >-
+        socket_warp_open_result.status | default(-1) | int == 200 or
+        (socket_warp_open_result.status | default(-1) | int == 500 and
+         'No QUIC connection exists' in (socket_warp_open_result.content | default('')))
+    fail_msg: "Could not open socket-warp provisioning route."
+  no_log: false
+
+- name: Mark an offline connector as safe.
+  set_fact:
+    socket_warp_guard_safe: true
+  when: socket_warp_open_result.status | default(-1) | int == 500
+
+- name: Reject an unexpectedly replaced route.
+  ansible.builtin.assert:
+    that:
+      - socket_warp_open_result.content == 'TcpListener created successfully!'
+    fail_msg: "The reserved socket-warp port was modified concurrently; inspect it before retrying."
+  when: socket_warp_open_result.status | default(-1) | int == 200
+  no_log: false
+
+- name: Record opened route.
+  set_fact:
+    provisioning_socket_open: true
+  when: socket_warp_open_result.status | default(-1) | int == 200

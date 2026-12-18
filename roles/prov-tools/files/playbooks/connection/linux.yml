@@ -1,5 +1,5 @@
 - name: Check SSH connection with password
-  command: sshpass -p "{{ ansible_password }}" ssh -p "{{ ansible_port }}" -o StrictHostKeyChecking=no "{{ ansible_user }}@{{ hostname }}" echo "Connection successful"
+  command: sshpass -p "{{ ansible_password }}" ssh -p "{{ ansible_port }}" -o StrictHostKeyChecking=no "{{ ansible_user }}@{{ provisioning_host }}" echo "Connection successful"
   delegate_to: localhost
   register: ssh_check
   failed_when: "'Permission denied' in ssh_check.stderr or ssh_check.rc != 0"
@@ -8,23 +8,36 @@
   user:
     name: "{{ login_id }}"
     password: "{{ login_password | password_hash('sha512') }}"
+  register: linux_user_result
   vars:
     # play-level ansible_connection is local; target the remote host explicitly
     ansible_connection: ssh
-    ansible_host: "{{ hostname }}"
+    ansible_host: "{{ provisioning_host }}"
     ansible_ssh_common_args: "-o StrictHostKeyChecking=no"
     ansible_python_interpreter: /usr/bin/python3
     ansible_become: true
     ansible_become_password: "{{ ansible_password }}"
 
+- name: Check SSH reachability.
+  ansible.builtin.assert:
+    that:
+      - not (linux_user_result.unreachable | default(false))
+    fail_msg: "SSH connection was unreachable."
+
 - name: ssh login.
   expect:
-    command: ssh -o StrictHostKeyChecking=no -l "{{ login_id }}" "{{ hostname }}" -p "{{ ansible_port }}"
+    command: ssh -o StrictHostKeyChecking=no -l "{{ login_id }}" "{{ provisioning_host }}" -p "{{ ansible_port }}"
     responses:
       ".*[Pp]assword:.*": "{{ login_password }}"
     timeout: 10
+  register: login_check
   delegate_to: localhost
   changed_when: false
   vars:
     ansible_connection: local
+
+- name: Check login reachability.
+  ansible.builtin.assert:
+    that:
+      - not (login_check.unreachable | default(false))
   

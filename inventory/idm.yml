@@ -52,7 +52,7 @@ services:
 
   # BindBroker Service
   idm3-bindbroker:
-    image: docker-repository.procube.jp/idm-bindbroker:latest
+    image: docker-repository.procube.jp/idm-bindbroker:1
     environment:
       NODE_ENV: development
       IDM_DB_MONGO_HOST: idm3-mongodb
@@ -61,7 +61,7 @@ services:
 
   # Tomcat Service
   idm3-tomcat:
-    image: docker-repository.procube.jp/idm-tomcat:latest
+    image: docker-repository.procube.jp/idm-tomcat:1
     # ports:
     # - "8080:8080"
     environment:
@@ -71,7 +71,7 @@ services:
 
   # Gateway Service (Apache HTTP Server)
   idm3-gateway:
-    image: docker-repository.procube.jp/idm-gateway:latest
+    image: docker-repository.procube.jp/idm-gateway:1
     ports:
     - "10443:9443"
     initialize_roles:
@@ -98,7 +98,18 @@ services:
 
   # Web Frontend Service
   idm3-web:
-    image: docker-repository.procube.jp/idm-web:latest
+    image: docker-repository.procube.jp/idm-web:1
+    # ロゴ・ファビコンを変更する際は以下のコメントアウトを外す。
+    # その後、roles/add-idm-logo/files/ に logo.svg と favicon.ico を配置する。
+    # hive build-volumes -l idm3_branding
+    # hive deploy-services -l idm3-web -D
+    # hive deploy-services -l idm3-web
+    # hive initialize-services -l idm3-web
+    # を実行することで反映可能。
+    # タイトルはシステム設定の「システム名」で変更できる。
+    # システム設定の「ロゴファイル名」が設定されている場合は NEXT_LOGO_PATH より優先される。
+    # initialize_roles:
+    #   - add-idm-logo
     environment:
       ENABLE_SANDBOX_ORIGIN_CHECK: "false"
       NEXT_API_URL: http://idm3-bindbroker:8090/IDManager
@@ -107,6 +118,15 @@ services:
       NEXT_CHANGEPASSWORD_URL: http://idm3-tomcat:8080/changePassword
       NEXT_ADPASSWORDSYNC_URL: http://idm3-tomcat:8080/ADPasswordSync
       NEXT_MAILCONFIRM_URL: http://idm3-tomcat:8080/MailConfirm
+      # NEXT_LOGO_PATH: /branding/logo.svg
+      # NEXT_ICON_PATH: /branding/favicon.ico
+    # volumes:
+    #   - source: idm3_branding
+    #     target: /app/refine/packages/web/public/branding
+    #     type: volume
+    #     drbd:
+    #       size: 500M
+    #       fstype: xfs
     labels:
       published_name: idm3
       webgate:
@@ -126,6 +146,12 @@ services:
       from: almalinux:10
       roles:
         - prov-tools
+    environment:
+      SOCKET_WARP_LOCK_DB_HOST: postgres
+      SOCKET_WARP_LOCK_DB_NAME: admingate_app
+      SOCKET_WARP_LOCK_DB_USER: admingate_user
+      SOCKET_WARP_LOCK_DB_PASSWORD: "{{ db_password }}"
+      SOCKET_WARP_PROV_PORT: "12101"
     placement:
       constraints:
         - node.labels.guacamole == true

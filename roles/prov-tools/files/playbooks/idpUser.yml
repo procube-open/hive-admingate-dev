@@ -43,7 +43,7 @@
             state: present
           - name: team
             values:
-              - "::{{ team | join(':') }}::"
+              - "::{{ team | default([], true) | join(':') }}::"
             state: present
         state: present
       when: prov_operation == 'add'
@@ -75,7 +75,7 @@
             state: present
           - name: team
             values:
-              - "::{{ team | join(':') }}::"
+              - "::{{ team | default([], true) | join(':') }}::"
             state: present
         state: present
       when: prov_operation == 'modify'
