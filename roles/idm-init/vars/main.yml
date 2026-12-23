@@ -330,6 +330,15 @@ phases_data:
                 type: string
                 unique: false
                 uniqueIgnoreCase: false
+            -   allowAnotherValue: false
+                displayName: 手動反映日時
+                isArray: false
+                name: applyDate
+                outputLdapSchema: false
+                required: false
+                type: datetime
+                unique: false
+                uniqueIgnoreCase: false
         -   displayName: 接続先グループ
             isNestedObject: false
             isPrimaryAndNestedObject: false
@@ -598,6 +607,42 @@ phases_data:
                 unique: false
                 uniqueIgnoreCase: false
             -   allowAnotherValue: false
+                description: "RDP 接続時の認証に使用するドメイン名\r\nActive Directory ドメイン名などを指定"
+                displayName: ドメイン
+                isArray: false
+                name: domain
+                outputLdapSchema: false
+                propGroupName:
+                - protocol#rdp
+                required: false
+                type: string
+                unique: false
+                uniqueIgnoreCase: false
+            -   allowAnotherValue: false
+                description: RDP接続のセキュリティタイプを指定
+                displayName: RDPセキュリティタイプ
+                isArray: false
+                name: security
+                outputLdapSchema: false
+                propGroupName:
+                - protocol#rdp
+                required: false
+                type: string
+                unique: false
+                uniqueIgnoreCase: false
+                values:
+                -   displayName: RDP,TLS,NLA をネゴシエーション
+                    value: any
+                -   description: 従来のRDP暗号化方式
+                    displayName: RDP
+                    value: rdp
+                -   displayName: TLS
+                    value: tls
+                -   displayName: NLA
+                    value: nla
+                -   displayName: 拡張NLA
+                    value: nla-ext
+            -   allowAnotherValue: false
                 description: 自己署名証明書や未登録の CA などを使用する場合に有効化
                 displayName: 証明書を無視
                 isArray: false
@@ -605,16 +650,6 @@ phases_data:
                 outputLdapSchema: false
                 propGroupName:
                 - protocol#rdp
-                required: false
-                type: boolean
-                unique: false
-                uniqueIgnoreCase: false
-            -   allowAnotherValue: false
-                description: 画面がフリーズする場合はチェックして、接続先の画面リサイズを無効化する
-                displayName: 画面リサイズ無効
-                isArray: false
-                name: disableDisplayResize
-                outputLdapSchema: false
                 required: false
                 type: boolean
                 unique: false
@@ -850,7 +885,7 @@ phases_data:
                 type: string
                 unique: false
                 uniqueIgnoreCase: false
-        -   description: SAML サービスプロバイダ
+        -   description: SAML サービスプロバイダ a
             displayName: SAML SP
             isNestedObject: true
             isPrimaryAndNestedObject: false
@@ -2606,17 +2641,27 @@ phases_data:
                 hideOnEdit: false
                 hideOnShow: false
                 incrementalSearchFlag: false
-                name: ignoreCert
+                name: domain
                 radioButtonFlag: false
                 twoColumnFlag: false
-                type: boolean
+                type: string
             -   className: ''
                 datePickerFlag: false
                 disableUpdate: false
                 hideOnEdit: false
                 hideOnShow: false
                 incrementalSearchFlag: false
-                name: disableDisplayResize
+                name: security
+                radioButtonFlag: false
+                twoColumnFlag: false
+                type: string
+            -   className: ''
+                datePickerFlag: false
+                disableUpdate: false
+                hideOnEdit: false
+                hideOnShow: false
+                incrementalSearchFlag: false
+                name: ignoreCert
                 radioButtonFlag: false
                 twoColumnFlag: false
                 type: boolean
@@ -2701,15 +2746,28 @@ phases_data:
             downloadDisplayFormatCSV: false
             downloadUpdateFormatCSV: true
             gadgetCommandlet:
-            -   autoCommit: false
+            -   autoCommit: true
                 backToDetail: false
                 commandlet:
-                -   derivation: Date()
+                -   derivation: Date().toISOString()
                     targetProperty: changePasswordDate
                 displayName: パスワード更新
                 goToEdit: false
                 multiSelect: true
                 name: changePassword
+                onDetailView: true
+                onEditView: false
+                onListView: true
+                showConfirmModal: false
+            -   autoCommit: false
+                backToDetail: false
+                commandlet:
+                -   derivation: Date().toISOString()
+                    targetProperty: applyDate
+                displayName: 反映
+                goToEdit: false
+                multiSelect: true
+                name: apply
                 onDetailView: true
                 onEditView: false
                 onListView: true
@@ -2815,6 +2873,17 @@ phases_data:
                 radioButtonFlag: false
                 twoColumnFlag: false
                 type: string
+            -   className: ''
+                datePickerFlag: false
+                dateSeparator: /
+                disableUpdate: true
+                hideOnEdit: true
+                hideOnShow: false
+                incrementalSearchFlag: false
+                name: applyDate
+                radioButtonFlag: false
+                twoColumnFlag: false
+                type: datetime
             propertiesOnList:
             -   displayOnList: 'on'
                 name: id
@@ -3561,6 +3630,27 @@ phases_data:
             uploadCSV: true
             useDisplayNameHeader: false
             withHeader: true
+        -   argumentEx: '[user()]'
+            argumentTitle: ユーザID
+            autoCommit: false
+            backToDetail: false
+            className: _task
+            clonable: false
+            disableAdd: false
+            disableDelete: false
+            disableMultiDelete: false
+            disableSuspension: false
+            disableUpdate: false
+            displayName: ユーザータスクプロビジョニング閲覧
+            downloadDisplayFormatCSV: false
+            downloadUpdateFormatCSV: false
+            interfaceName: tasksUser
+            isSingleton: false
+            name: userTasksViewer
+            showHistory: false
+            uploadCSV: false
+            useDisplayNameHeader: false
+            withHeader: true
         _sandboxInterfaces:
         -   ACEs:
             -   allow: true
@@ -3768,6 +3858,7 @@ phases_data:
             - changePasswordDate
             - swcZone
             - connectionSpecificationName
+            - applyDate
             useAESDecryptedResponse: false
             useCustomBackendDatabase: false
         -   ACEs:
@@ -4257,6 +4348,23 @@ phases_data:
         -   ACEs:
             -   allow: true
                 matching:
+                -   type: USER
+                    useArgument: true
+            accessLevel: readOnly
+            argumentType: partition
+            className: _task
+            database: System
+            deleteAsUpdate: false
+            displayName: ユーザプロビジョニングタスク
+            name: tasksUser
+            partitionKeyProperty: requestOwner
+            sortOrder: '-'
+            sortProperty: registerdDatetime
+            useAESDecryptedResponse: false
+            useCustomBackendDatabase: false
+        -   ACEs:
+            -   allow: true
+                matching:
                 -   type: GROUP
                     useArgument: false
                     values:
@@ -4594,6 +4702,7 @@ phases_data:
                 priority: 10
                 type: username
             -   align: right
+                openInNewTab: false
                 priority: 20
                 type: userProv
             -   align: right
@@ -4677,6 +4786,7 @@ phases_data:
                 priority: 10
                 type: username
             -   align: right
+                openInNewTab: false
                 priority: 20
                 type: userProv
             -   align: right
@@ -4709,6 +4819,7 @@ phases_data:
                 priority: 10
                 type: username
             -   align: right
+                openInNewTab: false
                 priority: 20
                 type: userProv
             -   align: right
@@ -4788,6 +4899,9 @@ phases_data:
                     type: gadget
                 -   displayName: タスクログ閲覧
                     gadgetName: _taskLogViewer
+                    type: gadget
+                -   displayName: ユーザタスク
+                    gadgetName: userTasksViewer
                     type: gadget
                 displayName: プロビジョニング設定
                 type: parent

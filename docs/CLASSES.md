@@ -152,6 +152,11 @@ SWCゾーン(swcZone) はsocket warp connector のクライアントIDです。
 |----|----------------|
 |必須|:x:|
 |一意|:x:|
+### 手動反映日時(applyDate)
+| データ型|datetime|
+|----|----------------|
+|必須|:x:|
+|一意|:x:|
 ## 接続先グループ(connectionGroup)
 クラスのキー属性はname です。
 このクラスの属性は以下のとおりです。
@@ -241,14 +246,21 @@ SWCゾーン(swcZone) はsocket warp connector のクライアントIDです。
 |----|----------------|
 |必須|:x:|
 |一意|:x:|
-### 証明書を無視(ignoreCert)
-証明書を無視(ignoreCert) は自己署名証明書や未登録の CA などを使用する場合に有効化です。
-| データ型|boolean|
+### ドメイン(domain)
+ドメイン(domain) はRDP 接続時の認証に使用するドメイン名
+Active Directory ドメイン名などを指定です。
+| データ型|string|
 |----|----------------|
 |必須|:x:|
 |一意|:x:|
-### 画面リサイズ無効(disableDisplayResize)
-画面リサイズ無効(disableDisplayResize) は画面がフリーズする場合はチェックして、接続先の画面リサイズを無効化するです。
+### RDPセキュリティタイプ(security)
+RDPセキュリティタイプ(security) はRDP接続のセキュリティタイプを指定です。
+| データ型|string|
+|----|----------------|
+|必須|:x:|
+|一意|:x:|
+### 証明書を無視(ignoreCert)
+証明書を無視(ignoreCert) は自己署名証明書や未登録の CA などを使用する場合に有効化です。
 | データ型|boolean|
 |----|----------------|
 |必須|:x:|
