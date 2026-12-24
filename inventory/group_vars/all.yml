@@ -1,14 +1,22 @@
 ---
 # parameters for template
 
+# staging は production と同一 AWS アカウント/親ゾーンに同居させるため、
+# ドメインと VIP をステージごとに分ける。
+# サービスホストは staging/production 両方のグループに属するため、
+# group_vars/staging.yml ではなく hive_stage で分岐する。
+stage_prefix: "{{ 's-' if (hive_stage | default('')) == 'staging' else '' }}"
+
 # サイトをインターネットに公開する際のドメイン。
-domain: "{{ hive_name }}.procube-demo.jp"
+# staging は s-{{ hive_name }}.procube-demo.jp になる（親ゾーンへの委任も別途必要）。
+domain: "{{ stage_prefix }}{{ hive_name }}.procube-demo.jp"
 # 委任先の FQDN は ns[0-2]-{{ domain }} とする（グルーレコードではなく親ドメインの直下レコードとする）
 dn_suffix: "DC={{ domain.split('.') | join(',DC=') }}"
 
 CODESPACE_NAME: "{{ lookup('env', 'CODESPACE_NAME') }}"
 
-web_vip: 192.168.0.200
+# hive.yml の各ステージの cidr に合わせる（production: 192.168.0.0/24, staging: 192.168.1.0/24）
+web_vip: "{{ '192.168.1.200' if (hive_stage | default('')) == 'staging' else '192.168.0.200' }}"
 dns_mode: "global"  # global or internal
 
 # Secrets
@@ -43,9 +51,30 @@ seaweedfs_tiering_full_percent: 95
 seaweedfs_tiering_quiet_for: "24h"
 seaweedfs_tiering_interval_minutes: 17
 
+# Zabbix 関連設定
+# hive-builder 3.9.x の zabbix ロールは server を alpine-5.2 に固定する一方、web は
+# procube/zabbix-web-nginx-mysql:latest（浮動タグ）を使う。latest は 2026-11 に 8.0 系へ更新され、
+# server 5.2 が作成した DB スキーマと一致せず API が
+# "The Zabbix database version does not match current requirements" を返すため、
+# web も server と同じ 5.2 系に固定する。hive-builder を 3.10 以降（Zabbix 8.0 系）へ
+# 上げる際はこの固定を外すこと。
+hive_zabbix_web_tag: "procube/zabbix-web-nginx-mysql:alpine-5.2"
+
 # DRBD 関連設定
 # hive_kernel_version: "6.12.0-211.20.1.el10_2.x86_64"
 # hive_drbd_download_url: "https://github.com/procube-open/drbd9-rpm/releases/download/Latests/drbd-9.2.15-v9.29.0-6.12.0-211.20.1.el10_2.x86_64.tar.gz"
+
+# AWS Nitro インスタンスでは EBS が NVMe として見え、ルートディスクとミラーディスクのどちらが
+# /dev/nvme0n1 / /dev/nvme1n1 になるかはホストごとに変わる（PCI 列挙順で決まり固定されない）。
+# hive-builder 既定の device_order は /dev/nvme1n1 しか含まないため、ルートディスクが nvme1n1 に
+# なったホストではルートディスクに対して parted が実行されてしまう。
+# drbd ロールはパーティションが空のデバイスを優先して選択するので、両方を候補に入れる。
+hive_mirrored_disk_devices:
+  - device_order:
+      - /dev/nvme0n1
+      - /dev/nvme1n1
+    vgname: drbdvg
+    poolname: drbdpool
 
 # MongoDB から復元するデータの定義
 restore_sequence_mongodb:
@@ -65,11 +94,12 @@ restore_sequence_mongodb:
     key_property: name
 - name: layouts
   interfaces:
-  - name:  _sandboxRoles
-    key_property: name
+  # roles は navbar を、navbar は sidebar を列挙値として参照するため、被参照側から投入する
   - name: _sandboxSidebar
     key_property: name
   - name: _sandboxNavbar
+    key_property: name
+  - name:  _sandboxRoles
     key_property: name
 - name: objects
   interfaces:

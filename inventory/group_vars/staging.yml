@@ -1,0 +1,11 @@
+---
+# staging ステージの mother/hive ホスト専用の上書き変数。
+# production と同一 AWS アカウント/リージョンに同居させるため、
+# hive-builder が hive_name から生成する AWS リソース名を staging 用に差し替える
+# （既定は vpc-{{ hive_name }} / hive-bulder-{{ hive_name }}）。
+#
+# 注意: サービスホストは staging/production 両方のグループに属するため、
+# サービス側で参照する変数（domain, web_vip など）はここではなく
+# group_vars/all.yml で hive_stage により分岐させること。
+hive_vpc_name: "vpc-s-{{ hive_name }}"
+hive_aws_key_name: "hive-bulder-s-{{ hive_name }}"

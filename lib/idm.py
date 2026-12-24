@@ -150,6 +150,10 @@ class IDM(AnsibleModule):
     url = 'http://' + module.params['host'] + ':' + str(module.params['port']) + '/IDManager/' + interface
     if key:
       url += '/' + str(key)
+    if method != 'GET':
+      # IDM は level=warn の検証結果(例: useAESDecryptedResponse の注意喚起)を
+      # _ignoreWarning なしでは 400 で拒否するため、書き込み時は警告を無視する
+      params = dict(params, _ignoreWarning='true')
     if params :
       url += '?' + urlencode(params)
 
